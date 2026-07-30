@@ -68,15 +68,21 @@ class FirebaseAuthenticator:
     def __init__(
         self,
         *,
-        email: str,
-        password: str,
+        email: str | None = None,
+        password: str | None = None,
+        refresh_token: str | None = None,
         api_key: str | None = None,
         config_url: str = DEFAULT_FIREBASE_CONFIG_URL,
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        if not refresh_token and not (email and password):
+            raise ConfigurationError(
+                "FirebaseAuthenticator needs either a refresh token or an email/password pair."
+            )
         self._email = email
         self._password = password
+        self._refresh_token = refresh_token
         self._api_key = api_key
         self._config_url = config_url
         self._timeout = timeout
@@ -84,25 +90,40 @@ class FirebaseAuthenticator:
         self._session: FirebaseSession | None = None
         self._lock = asyncio.Lock()
 
+    @property
+    def can_sign_in(self) -> bool:
+        """Whether a full email/password sign-in is possible as a fallback."""
+        return bool(self._email and self._password)
+
     # -- public ------------------------------------------------------------
     async def id_token(self) -> str:
-        """Return a valid ID token, signing in or refreshing as needed."""
+        """Return a valid ID token, refreshing or signing in as needed."""
         async with self._lock:
             if self._session and self._session.is_fresh:
                 return self._session.id_token
 
-            if self._session:
+            # Refresh with whatever refresh token we hold — from a live session
+            # or captured from a browser. Rotation keeps the newest one.
+            refresh = self._session.refresh_token if self._session else self._refresh_token
+            if refresh:
                 try:
-                    self._session = await self._refresh(self._session.refresh_token)
+                    self._session = await self._refresh(refresh)
+                    self._refresh_token = self._session.refresh_token
                     logger.info("firebase_token_refreshed")
                     return self._session.id_token
                 except AuthenticationError:
-                    # Refresh token revoked or expired: fall through to a full
-                    # sign-in rather than failing the tool call.
-                    logger.info("firebase_refresh_rejected_reauthenticating")
+                    logger.info("firebase_refresh_rejected")
                     self._session = None
+                    if not self.can_sign_in:
+                        raise AuthenticationError(
+                            "The Firebase refresh token was rejected (revoked or expired) and "
+                            "no email/password is set to re-authenticate. Re-capture "
+                            "SPENDEE_REFRESH_TOKEN from a fresh browser session.",
+                            details={"auth": "refresh_token"},
+                        ) from None
 
             self._session = await self._sign_in()
+            self._refresh_token = self._session.refresh_token
             logger.info("firebase_signed_in", user_id=self._session.user_id)
             return self._session.id_token
 
@@ -128,6 +149,11 @@ class FirebaseAuthenticator:
 
     # -- internals ---------------------------------------------------------
     async def _sign_in(self) -> FirebaseSession:
+        if not self.can_sign_in:  # pragma: no cover - guarded by id_token()
+            raise AuthenticationError(
+                "No email/password configured for Firebase sign-in.",
+                details={"auth": "sign_in"},
+            )
         key = await self._resolve_api_key()
         try:
             data = await self._post_json(

@@ -23,14 +23,15 @@ Two upstream behaviours **verified against the live API (2026-07-30)**:
    with different remediation text, and `diagnostic_tools._hints()` turns them into next steps.
    The legacy `user-login` REST endpoint is retired at every version; the web app authenticates
    through **Firebase** (project `spendee-app`, public config at `app.spendee.com/firebase-config`,
-   email/password sign-in enabled).
+   email/password sign-in enabled). Verified: api.spendee.com accepts a Firebase ID token as bearer.
 
 `Settings.auth_mode` picks between two credential styles: `static_token` (a captured
 `SPENDEE_TOKEN`) and `firebase` (`SPENDEE_EMAIL`/`SPENDEE_PASSWORD` → `clients/firebase_auth.py`,
 which signs in and refreshes). Firebase wins when both are set. Because a minted token is refreshed
 mid-session, the auth header is resolved **per request** via `BaseAsyncHTTPClient`'s
-`auth_headers_provider` — never freeze it into the session defaults. Firebase sign-in only works for
-accounts with a password; social-only accounts get a named error, not a generic rejection.
+`auth_headers_provider` — never freeze it into the session defaults. Firebase sign-in by password only works for accounts that have one; for Google/Apple/Facebook
+accounts capture a refresh token (`SPENDEE_REFRESH_TOKEN`, via `scripts/capture_token.py`) which
+regenerates ID tokens indefinitely. `auth_mode` == firebase covers both.
 
 ## Commands
 

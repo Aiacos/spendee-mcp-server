@@ -122,8 +122,11 @@ class SpendeeClient(BaseAsyncHTTPClient):
         self.authenticator: FirebaseAuthenticator | None = None
         if settings.auth_mode == "firebase":
             self.authenticator = FirebaseAuthenticator(
-                email=(settings.email or "").strip(),
-                password=settings.password.get_secret_value(),  # type: ignore[union-attr]
+                email=(settings.email or "").strip() or None,
+                password=(settings.password.get_secret_value() if settings.password else None),
+                refresh_token=(
+                    settings.refresh_token.get_secret_value() if settings.refresh_token else None
+                ),
                 api_key=(
                     settings.firebase_api_key.get_secret_value()
                     if settings.firebase_api_key

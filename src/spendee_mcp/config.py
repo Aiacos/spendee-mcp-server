@@ -63,6 +63,11 @@ class Settings(BaseSettings):
     # "Sign in with Google/Apple/Facebook" has none.
     email: str | None = Field(default=None, alias="SPENDEE_EMAIL")
     password: SecretStr | None = Field(default=None, alias="SPENDEE_PASSWORD")
+    # A Firebase refresh token captured from a real session. This is the path for
+    # accounts that sign in with Google/Apple/Facebook: they have no password, but
+    # the refresh token regenerates ID tokens indefinitely. `scripts/capture_token`
+    # extracts it from a logged-in browser profile.
+    refresh_token: SecretStr | None = Field(default=None, alias="SPENDEE_REFRESH_TOKEN")
     firebase_api_key: SecretStr | None = Field(default=None, alias="SPENDEE_FIREBASE_API_KEY")
     firebase_config_url: str = Field(
         default=DEFAULT_FIREBASE_CONFIG_URL, alias="SPENDEE_FIREBASE_CONFIG_URL"
@@ -129,13 +134,20 @@ class Settings(BaseSettings):
         return bool((self.email or "").strip() and password)
 
     @property
+    def has_refresh_token(self) -> bool:
+        return bool(_secret_str(self.refresh_token))
+
+    @property
     def auth_mode(self) -> AuthMode:
         """How this server will authenticate.
 
-        Firebase sign-in wins when both are configured: it is the more explicit
-        choice, and it keeps working after a captured token expires.
+        Precedence, most self-sufficient first: a refresh token and an
+        email/password both drive Firebase and survive token expiry, so they win
+        over a static token that dies in an hour. A refresh token is preferred
+        over a password because it needs no stored password and works for
+        social-login accounts.
         """
-        if self.has_login_credentials:
+        if self.has_refresh_token or self.has_login_credentials:
             return "firebase"
         return "static_token" if self.has_token else "none"
 
@@ -198,6 +210,7 @@ class Settings(BaseSettings):
             "auth_mode": self.auth_mode,
             "token_configured": self.has_token,
             "login_configured": self.has_login_credentials,
+            "refresh_token_configured": self.has_refresh_token,
             # Names only: Api-Uuid identifies the client app and is credential-like.
             "client_headers": self.configured_client_headers,
             "timeout_seconds": self.timeout_seconds,

@@ -167,7 +167,28 @@ curl -s -X POST "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUr
 ```
 
 `"signinMethods":["password"]` → Option B works. `["google.com"]` (or `apple.com`, `facebook.com`) →
-use Option A, or add a password to your Spendee account first.
+use Option C below (or add a password to your Spendee account first).
+
+#### Option C — capture a refresh token (works for social-login accounts)
+
+An account created with Google/Apple/Facebook has no password, but its browser session still holds a
+Firebase **refresh token**, and that regenerates ID tokens forever. Capture it once, run unattended
+after that. If you are signed in to <https://app.spendee.com> in Firefox:
+
+```bash
+uv pip install -e ".[capture]"          # brings in cramjam
+python scripts/capture_token.py         # reads the logged-in profile, writes .env
+```
+
+It fills `SPENDEE_REFRESH_TOKEN` (plus `SPENDEE_TOKEN` and `SPENDEE_DEVICE_UUID`) and `chmod 600`s
+the file. Pass `--print` to inspect without writing, `--profile PATH` for a specific Firefox
+profile. The server then mints and refreshes ID tokens on its own; when the refresh token is finally
+revoked, re-run the script. Firefox only (Chromium's store is LevelDB, not handled). No password is
+read or stored.
+
+> Verified end to end on a real Google-login account (2026-07-30): the capture, the Firebase
+> refresh, and `api.spendee.com` accepting the minted ID token as its bearer all work — which also
+> settles the "unverified link" noted below.
 
 #### Option B — Firebase sign-in
 
@@ -185,9 +206,8 @@ Failures are named rather than generic: a social-only account is reported as
 *"This Spendee account signs in with google.com — it has no password"*, a wrong password as
 *"Check SPENDEE_PASSWORD"*.
 
-> One link in this chain is unverified: whether `api.spendee.com` accepts a Firebase ID token as its
-> bearer. It is what the web app does, but confirming it needs a real account —
-> `spendee_health_check` will tell you immediately.
+> Verified (2026-07-30): `api.spendee.com` accepts a Firebase ID token as its bearer — a real
+> account returned its wallets. `spendee_health_check` confirms it for your own setup.
 
 #### Option A — capture a token
 

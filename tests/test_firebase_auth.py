@@ -199,6 +199,68 @@ async def test_the_server_uses_the_minted_token_as_the_bearer(wallets_payload):
     assert spendee_transport.requests[0].headers["Authorization"] == "Bearer id-token-1"
 
 
+async def test_refresh_token_only_never_signs_in():
+    """The social-login path: a refresh token, no password, no sign-in call."""
+    auth, transport = make_auth(firebase_handler(), api_key="k", refresh_token="rt-captured")
+    # No email/password: sign-in is impossible and must not be attempted.
+    auth._email = None
+    auth._password = None
+
+    assert await auth.id_token() == "id-token-2"  # came from the refresh route
+    urls = [str(r.url) for r in transport.requests]
+    assert any("securetoken" in u or "/token" in u for u in urls)
+    assert not any("signInWithPassword" in u for u in urls)
+
+
+async def test_refresh_token_only_and_revoked_gives_actionable_error():
+    handler = firebase_handler(refresh=(400, {"error": {"message": "TOKEN_EXPIRED"}}))
+    auth, _ = make_auth(handler, api_key="k", refresh_token="rt-stale")
+    auth._email = None
+    auth._password = None
+
+    with pytest.raises(AuthenticationError) as excinfo:
+        await auth.id_token()
+
+    assert "SPENDEE_REFRESH_TOKEN" in excinfo.value.message
+    assert "re-capture" in excinfo.value.message.lower()
+
+
+def test_authenticator_requires_some_credential():
+    with pytest.raises(ConfigurationError):
+        FirebaseAuthenticator(api_key="k")
+
+
+async def test_server_authenticates_from_a_refresh_token(wallets_payload):
+    """End to end with the exact shape of a Google-login account: refresh only."""
+    from tests.conftest import json_handler
+
+    spendee_transport = RecordingTransport(json_handler(wallets_payload))
+    auth_transport = RecordingTransport(firebase_handler())
+    settings = make_settings(
+        SPENDEE_TOKEN="",
+        SPENDEE_REFRESH_TOKEN="rt-captured",
+        SPENDEE_FIREBASE_API_KEY="k",
+    )
+    from spendee_mcp.clients.spendee_client import SpendeeClient
+
+    assert settings.auth_mode == "firebase"
+    client = SpendeeClient(settings, transport=spendee_transport, auth_transport=auth_transport)
+    try:
+        await client.list_wallets()
+    finally:
+        await client.aclose()
+
+    assert spendee_transport.requests[0].headers["Authorization"] == "Bearer id-token-2"
+
+
+async def test_refresh_token_mode_satisfies_the_credential_guard():
+    bundle, _ = make_bundle(SPENDEE_TOKEN="", SPENDEE_REFRESH_TOKEN="rt")
+
+    assert bundle.settings.auth_mode == "firebase"
+    assert bundle.settings.is_authenticated is True
+    bundle.context.require_auth()
+
+
 async def test_firebase_mode_satisfies_the_credential_guard():
     bundle, _ = make_bundle(
         SPENDEE_TOKEN="", SPENDEE_EMAIL="user@example.com", SPENDEE_PASSWORD="pw"
