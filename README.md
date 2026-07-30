@@ -327,6 +327,9 @@ configured, whether the API is reachable, and whether the credentials were accep
 | `SPENDEE_ENABLE_BUDGET_TOOLS` | `true` | Gates the whole budget group. |
 | `MCP_TRANSPORT` | `stdio` | `stdio` \| `http` \| `sse`. |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | `0.0.0.0` / `8000` | Only used by non-stdio transports. |
+| `SPENDEE_MCP_ENABLE_OAUTH` | `false` | See *OAuth 2.1* below. Only matters for `MCP_TRANSPORT=http`. |
+| `SPENDEE_MCP_OAUTH_PASSWORD` | _(empty)_ | Required when OAuth is enabled. ≥12 characters. |
+| `SPENDEE_MCP_PUBLIC_URL` | _(empty)_ | Required when OAuth is enabled. Exact `https://` client-facing URL. |
 | `LOG_LEVEL` | `INFO` | Standard Python levels. |
 | `LOG_FORMAT` | `json` | `json` \| `console`. Always written to stderr. |
 
@@ -338,6 +341,53 @@ Authentication happens at two gates: **client identity** (`Device-Uuid` / `Api-U
 credentials** (`Authorization`). The client headers are always captured from a real session; the
 credential half can be either captured or minted through Firebase. Both live entirely in
 `clients/` — swapping the scheme again would not touch the MCP layer.
+
+### OAuth 2.1 (for clients that require it)
+
+Some MCP clients that support "custom connectors" — **Claude.ai in particular** — refuse to
+register a remote server that has no OAuth at all. This is independent of TLS: a plain HTTPS
+endpoint with no auth layer is rejected outright, and the client-side error usually just says the
+connector "isn't configured correctly" or "requires OAuth" without elaborating.
+
+Spendee has no OAuth application registry a personal project can enrol in, so there is no
+third-party identity provider this server can hand the user off to (unlike, say, a Google Workspace
+MCP server, which really can redirect to `accounts.google.com`). What it does instead —
+`SPENDEE_MCP_ENABLE_OAUTH=true` — is run a **minimal, self-hosted OAuth 2.1 authorization server**.
+It implements the full wire protocol clients expect (discovery metadata, dynamic client
+registration, PKCE, token exchange, refresh, revocation), but the only thing it actually protects is
+**issuing an authorization code**: that one step is gated behind a single password you choose,
+entered once on a login page this server renders itself when a client first connects.
+
+This is explicitly **single-operator auth** — one password, no per-client accounts, no audit trail
+beyond the process log — matching a personal Spendee account with one person authorizing their own
+client. It is not multi-tenant auth.
+
+Enable it:
+
+```env
+MCP_TRANSPORT=http
+SPENDEE_MCP_ENABLE_OAUTH=true
+SPENDEE_MCP_OAUTH_PASSWORD=choose-a-long-random-password
+# The EXACT https:// URL clients reach this server at. Get this wrong and the
+# flow breaks for every client — it is embedded in the OAuth discovery metadata.
+SPENDEE_MCP_PUBLIC_URL=https://your-public-hostname/
+```
+
+`SPENDEE_MCP_PUBLIC_URL` has to be genuinely reachable by the client, not just by you. A private
+LAN IP or a `tailscale serve` (tailnet-only) URL will **not** work for a cloud-mediated client like
+Claude Desktop: its connector infrastructure calls out over the public internet, so a private
+address just times out or 502s — that failure mode looks identical to a broken OAuth setup but has
+nothing to do with OAuth. Options that do work: a reverse-proxy hostname with a real certificate
+(what this project's own deployment uses — see *Install on CasaOS*), or `tailscale funnel` (real
+cert, but the endpoint becomes reachable by anyone on the public internet who has the URL — treat
+that URL as a secret, on top of the login password).
+
+Once enabled, point your MCP client at `SPENDEE_MCP_PUBLIC_URL` and connect: the client registers
+itself automatically (dynamic client registration), redirects you to this server's login page, and
+after the password is accepted, the client receives a normal OAuth access token used as the
+`Authorization: Bearer` header on every MCP call. No token is issued to anyone who doesn't pass the
+login page — this was verified with a full client-simulated round trip against the public endpoint
+before shipping, not just checked for a 200 on discovery metadata.
 
 ---
 

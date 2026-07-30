@@ -58,6 +58,15 @@ services:
       MCP_TRANSPORT: http
       MCP_HTTP_HOST: 0.0.0.0
       MCP_HTTP_PORT: "8000"
+      # --- OAuth 2.1 (only if your MCP client requires it, e.g. Claude.ai
+      # custom connectors — they refuse a plain unauthenticated endpoint) -----
+      # Off by default. If you enable it, SPENDEE_MCP_PUBLIC_URL MUST be the
+      # exact https:// address clients reach this server at (a reverse-proxy
+      # hostname or a Tailscale Funnel/Serve URL) — get it wrong and the OAuth
+      # flow breaks for every client. See "OAuth 2.1" in the README.
+      SPENDEE_MCP_ENABLE_OAUTH: "false"
+      SPENDEE_MCP_OAUTH_PASSWORD: ""
+      SPENDEE_MCP_PUBLIC_URL: ""
       # --- observability ----------------------------------------------------
       LOG_LEVEL: INFO
       LOG_FORMAT: json
@@ -135,6 +144,18 @@ services:
           description:
             en_us: "Spendee API base URL. Change this first if every call returns 404."
             it_it: "URL base dell'API Spendee. Da cambiare per primo se tutte le chiamate danno 404."
+        - container: SPENDEE_MCP_ENABLE_OAUTH
+          description:
+            en_us: "Require OAuth 2.1 to use this server — needed by clients like Claude.ai custom connectors, which refuse a plain unauthenticated endpoint. Also set the two fields below when enabling this."
+            it_it: "Richiede OAuth 2.1 per usare questo server — necessario per client come i connettori custom di Claude.ai, che rifiutano un endpoint senza autenticazione. Imposta anche i due campi sotto se lo attivi."
+        - container: SPENDEE_MCP_OAUTH_PASSWORD
+          description:
+            en_us: "Required when OAuth is enabled. The password YOU type into this server's own login page the first time a client connects — not your Spendee password. At least 12 characters."
+            it_it: "Obbligatorio con OAuth attivo. La password che TU digiti nella pagina di login di questo server al primo collegamento di un client — non è la password Spendee. Almeno 12 caratteri."
+        - container: SPENDEE_MCP_PUBLIC_URL
+          description:
+            en_us: "Required when OAuth is enabled. The EXACT https:// URL clients reach this server at (reverse proxy or Tailscale Funnel/Serve). Wrong value breaks the OAuth flow entirely."
+            it_it: "Obbligatorio con OAuth attivo. L'URL https:// ESATTO con cui i client raggiungono questo server (reverse proxy o Tailscale Funnel/Serve). Un valore sbagliato rompe il flusso OAuth."
         - container: LOG_LEVEL
           description:
             en_us: "DEBUG, INFO, WARNING or ERROR."

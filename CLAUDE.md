@@ -100,6 +100,30 @@ not REST resources — flipping `method` on one `Endpoint` is the whole fix for 
 * tests assert *absence* from `mcp.list_tools()`, not an error response;
 * `mcp.get_tool("missing_name")` returns `None` in this FastMCP version, it does not raise.
 
+### OAuth is a second, unrelated auth layer — don't conflate it with Spendee auth
+
+`auth/oauth.py::SharedSecretOAuthProvider` protects *this server's HTTP endpoint*, not the Spendee
+account. It exists because clients with "custom connectors" (Claude.ai) refuse to register a remote
+MCP server with no OAuth at all, independent of TLS — confirmed by simulating the exact protocol
+sequence a connector performs (discovery → dynamic client registration → PKCE `/authorize` →
+`/token` → bearer-authenticated tool call) against a live public endpoint; see `tests/test_oauth.py`
+for the same sequence run offline via `httpx.ASGITransport`.
+
+Design constraint that shaped it: Spendee has no OAuth app registry to delegate real identity to
+(unlike a Google Workspace MCP server, which can redirect to `accounts.google.com`). So this
+subclasses FastMCP's `InMemoryOAuthProvider` — which already implements the OAuth 2.1 wire protocol
+correctly — and overrides **only** `authorize()`, deferring code issuance to a self-rendered login
+page gated by one shared password (`SPENDEE_MCP_OAUTH_PASSWORD`). Do not "simplify" this by letting
+`authorize()` issue a code directly again — that reintroduces `InMemoryOAuthProvider`'s documented
+"testing purposes" behavior of auto-approving any registered client, silently disabling the gate.
+
+Off by default (`SPENDEE_MCP_ENABLE_OAUTH`); `Settings` fails closed if enabled without a
+`SPENDEE_MCP_PUBLIC_URL` (exact client-facing origin, embedded in discovery metadata — wrong here
+breaks the flow for every client, not just some) or a password under 12 characters, and rejects the
+combination entirely under `MCP_TRANSPORT=stdio` (nothing to protect there). `http://127.0.0.1`/
+`localhost` is the one accepted non-https `public_url` (RFC 8252 §8.3 loopback exception) — that's
+what lets tests and local dev exercise the flow without a certificate.
+
 ### Error flow
 
 `httpx` failure or non-2xx → `errors/mapping.py` builds a typed domain error → transient statuses

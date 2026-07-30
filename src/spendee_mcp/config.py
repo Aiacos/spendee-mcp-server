@@ -9,7 +9,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Transport = Literal["stdio", "http", "sse"]
@@ -96,6 +96,21 @@ class Settings(BaseSettings):
     http_host: str = Field(default="0.0.0.0", alias="MCP_HTTP_HOST")
     http_port: int = Field(default=8000, ge=1, le=65535, alias="MCP_HTTP_PORT")
 
+    # --- OAuth 2.1 protection for the HTTP transport -------------------------
+    # Off by default: local/dev stdio use never needs it, and enabling it wrong
+    # (wrong public_url) breaks the transport rather than degrading gracefully.
+    # Clients that support MCP "custom connectors" (Claude.ai in particular)
+    # refuse to register a remote server with no OAuth at all, independent of
+    # TLS — this is what actually satisfies that requirement, gated behind one
+    # shared secret since Spendee offers no OAuth app registry to delegate to.
+    enable_oauth: bool = Field(default=False, alias="SPENDEE_MCP_ENABLE_OAUTH")
+    oauth_password: SecretStr | None = Field(default=None, alias="SPENDEE_MCP_OAUTH_PASSWORD")
+    # The externally-visible URL clients actually reach this server at (e.g. a
+    # Tailscale Funnel or reverse-proxy hostname) — embedded in OAuth discovery
+    # metadata. Must be exact: 127.0.0.1 or an internal Docker hostname here
+    # will make the flow fail for every external client.
+    public_url: str | None = Field(default=None, alias="SPENDEE_MCP_PUBLIC_URL")
+
     # --- Observability ------------------------------------------------------
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_format: Literal["json", "console"] = Field(default="json", alias="LOG_FORMAT")
@@ -121,6 +136,33 @@ class Settings(BaseSettings):
     @classmethod
     def _clean_scheme(cls, value: str) -> str:
         return value.strip()
+
+    @model_validator(mode="after")
+    def _require_oauth_settings_when_enabled(self) -> Settings:
+        if not self.enable_oauth:
+            return self
+        password = _secret_str(self.oauth_password)
+        if password is None or len(password) < 12:
+            raise ValueError(
+                "SPENDEE_MCP_ENABLE_OAUTH=true requires SPENDEE_MCP_OAUTH_PASSWORD "
+                "(at least 12 characters)."
+            )
+        public_url = (self.public_url or "").strip()
+        # Loopback is the one accepted http:// exception (RFC 8252 §8.3):
+        # a local dev/test client on the same box, not a real deployment.
+        is_loopback_http = public_url.startswith(("http://127.0.0.1", "http://localhost"))
+        if not (public_url.startswith("https://") or is_loopback_http):
+            raise ValueError(
+                "SPENDEE_MCP_ENABLE_OAUTH=true requires SPENDEE_MCP_PUBLIC_URL, the exact "
+                "https:// URL clients reach this server at (e.g. a Tailscale Funnel or "
+                "reverse-proxy hostname). A wrong value breaks the OAuth flow for every client."
+            )
+        if self.transport == "stdio":
+            raise ValueError(
+                "SPENDEE_MCP_ENABLE_OAUTH=true has no effect under MCP_TRANSPORT=stdio "
+                "(stdio has no network listener to protect). Set MCP_TRANSPORT=http."
+            )
+        return self
 
     # --- Derived helpers ----------------------------------------------------
     @property
@@ -187,6 +229,10 @@ class Settings(BaseSettings):
         """Names (never values) of the client headers that will be sent."""
         return sorted(self.client_headers())
 
+    @property
+    def oauth_password_value(self) -> str | None:
+        return _secret_str(self.oauth_password)
+
     def capabilities(self) -> list[str]:
         """Capabilities currently enabled by configuration (flags only, no probing)."""
         caps = [CAP_WALLETS_READ, CAP_CATEGORIES_READ, CAP_TRANSACTIONS_READ]
@@ -216,6 +262,8 @@ class Settings(BaseSettings):
             "timeout_seconds": self.timeout_seconds,
             "retry_attempts": self.retry_attempts,
             "transport": self.transport,
+            "oauth_enabled": self.enable_oauth,
+            "oauth_public_url": self.public_url if self.enable_oauth else None,
             "write_tools": self.enable_write_tools,
             "delete_tools": self.enable_delete_tools,
             "budget_tools": self.enable_budget_tools,

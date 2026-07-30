@@ -11,7 +11,9 @@ from dataclasses import dataclass, field
 
 import httpx
 from fastmcp import FastMCP
+from fastmcp.server.auth.auth import ClientRegistrationOptions, RevocationOptions
 
+from .auth import SharedSecretOAuthProvider
 from .clients.spendee_client import SpendeeClient
 from .config import Settings, get_settings
 from .logging_config import configure_logging, get_logger
@@ -52,6 +54,22 @@ class ServerBundle:
     tools: list[str] = field(default_factory=list)
 
 
+def build_oauth_provider(settings: Settings) -> SharedSecretOAuthProvider | None:
+    """Build the OAuth layer, or ``None`` when it is disabled (the default).
+
+    ``Settings`` already validates that ``public_url``/``oauth_password`` are
+    present when ``enable_oauth`` is true, so this only has to wire them up.
+    """
+    if not settings.enable_oauth:
+        return None
+    return SharedSecretOAuthProvider(
+        base_url=settings.public_url,  # type: ignore[arg-type]
+        password=settings.oauth_password_value,  # type: ignore[arg-type]
+        client_registration_options=ClientRegistrationOptions(enabled=True),
+        revocation_options=RevocationOptions(enabled=True),
+    )
+
+
 def build_server(
     settings: Settings | None = None,
     *,
@@ -67,7 +85,10 @@ def build_server(
     client = SpendeeClient(settings, transport=http_transport)
     context = ToolContext(settings=settings, client=client)
 
-    mcp = FastMCP(name=SERVER_NAME, instructions=INSTRUCTIONS)
+    oauth_provider = build_oauth_provider(settings)
+    mcp = FastMCP(name=SERVER_NAME, instructions=INSTRUCTIONS, auth=oauth_provider)
+    if oauth_provider is not None:
+        oauth_provider.register_routes(mcp)
 
     tools: list[str] = []
     tools += register_wallet_tools(mcp, context)
@@ -122,6 +143,8 @@ def main() -> None:
         budget_tools=settings.enable_budget_tools,
         auth_mode=settings.auth_mode,
         base_url=settings.base_url,
+        oauth_enabled=settings.enable_oauth,
+        oauth_public_url=settings.public_url if settings.enable_oauth else None,
         tools=sorted(bundle.tools),
     )
     if not settings.is_authenticated:

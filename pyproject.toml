@@ -26,6 +26,9 @@ dependencies = [
     "pydantic-settings>=2.2.0",
     "tenacity>=8.2.0",
     "structlog>=24.1.0",
+    # Used directly by auth/oauth.py's login route, not just transitively via
+    # FastMCP's own HTTP transport.
+    "starlette>=0.37.0",
 ]
 
 [project.optional-dependencies]
