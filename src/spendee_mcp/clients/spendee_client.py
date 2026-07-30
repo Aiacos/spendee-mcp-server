@@ -31,6 +31,7 @@ from ..config import (
     CAP_WALLETS_READ,
     Settings,
 )
+from ..errors import AuthenticationError, AuthorizationError
 from ..logging_config import get_logger
 from ..utils.dates import to_api_date
 from .base import BaseAsyncHTTPClient, HTTPResult
@@ -314,6 +315,10 @@ class SpendeeClient(BaseAsyncHTTPClient):
 
         Used by ``spendee_health_check`` / ``spendee_discover_capabilities``: a
         401 means "reachable but unauthenticated", a 404 means "path is stale".
+
+        The verdict must come from the body as well as the status: Spendee answers
+        ``HTTP 200`` with an ``api.unauthorized`` envelope when the token is bad,
+        so a status-only check reports a healthy server with junk credentials.
         """
         endpoint = ENDPOINTS[key]
         try:
@@ -325,14 +330,27 @@ class SpendeeClient(BaseAsyncHTTPClient):
                 "reachable": False,
                 "error": type(exc).__name__,
             }
-        return {
+
+        body_error = result.body_error
+        rejected = result.status_code in (401, 403) or isinstance(
+            body_error, (AuthenticationError, AuthorizationError)
+        )
+        probe: dict[str, Any] = {
             "endpoint": key,
             "path": endpoint.path,
             "reachable": True,
             "status_code": result.status_code,
-            "authenticated": result.status_code not in (401, 403),
+            "authenticated": not rejected,
+            "ok": result.is_success,
             "elapsed_ms": round(result.elapsed_ms, 2),
         }
+        if body_error is not None:
+            probe["body_error"] = {
+                "type": body_error.error_type,
+                "message": body_error.details.get("upstream_message"),
+                "service": body_error.details.get("upstream_service"),
+            }
+        return probe
 
 
 def endpoint_registry() -> dict[str, dict[str, Any]]:

@@ -161,3 +161,9 @@ def budgets_payload() -> Any:
 @pytest.fixture
 def auth_error_payload() -> Any:
     return load_fixture("auth_error")
+
+
+@pytest.fixture
+def body_error_payload() -> Any:
+    """Verbatim HTTP 200 error envelope observed from the live API (2026-07-30)."""
+    return load_fixture("body_error")

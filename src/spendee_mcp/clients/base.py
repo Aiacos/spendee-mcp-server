@@ -21,8 +21,8 @@ from tenacity import (
     wait_exponential,
 )
 
-from ..errors import SchemaError, SpendeeError, TransportError
-from ..errors.mapping import is_transient_status, map_http_error
+from ..errors import RateLimitError, SchemaError, SpendeeError, TransportError
+from ..errors.mapping import is_transient_status, map_body_error, map_http_error
 from ..logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -40,10 +40,13 @@ class HTTPResult:
     elapsed_ms: float
     request_id: str
     headers: Mapping[str, str] = field(default_factory=dict)
+    #: Error carried in the body of an HTTP 200 (Spendee's own envelope). Set even
+    #: when ``raise_for_status`` is False, so diagnostics can observe it.
+    body_error: SpendeeError | None = None
 
     @property
     def is_success(self) -> bool:
-        return 200 <= self.status_code < 300
+        return 200 <= self.status_code < 300 and self.body_error is None
 
 
 class _Retryable(Exception):
@@ -222,16 +225,38 @@ class BaseAsyncHTTPClient:
             has_body=json_body is not None,
         )
 
+        # Spendee reports failures inside a 200 body, so the envelope is inspected
+        # before the status code is trusted.
+        body_error = (
+            map_body_error(payload, method=method.upper(), path=path, request_id=request_id)
+            if 200 <= response.status_code < 300
+            else None
+        )
+        if body_error is not None:
+            logger.info(
+                "spendee_body_error",
+                request_id=request_id,
+                path=path,
+                error_type=body_error.error_type,
+                upstream_service=body_error.details.get("upstream_service"),
+            )
+
         result = HTTPResult(
             status_code=response.status_code,
             payload=payload,
             elapsed_ms=elapsed_ms,
             request_id=request_id,
             headers=dict(response.headers),
+            body_error=body_error,
         )
 
         if result.is_success or not raise_for_status:
             return result
+
+        if body_error is not None:
+            if isinstance(body_error, RateLimitError):
+                raise _Retryable(body_error)
+            raise body_error
 
         error = map_http_error(
             response.status_code,

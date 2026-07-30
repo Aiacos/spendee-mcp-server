@@ -160,6 +160,48 @@ async def test_empty_body_is_parsed_as_none():
         await client.aclose()
 
 
+async def test_http_200_error_envelope_is_an_authentication_error(body_error_payload):
+    """The live API rejects bad credentials with HTTP 200 + an error envelope."""
+    client, transport = make_client(json_handler(body_error_payload))
+    try:
+        with pytest.raises(AuthenticationError) as excinfo:
+            await client.list_wallets()
+    finally:
+        await client.aclose()
+
+    details = excinfo.value.details
+    assert details["status_code"] == 200
+    assert details["upstream_service"] == "api.unauthorized"
+    # The upstream message says "Not found"; the service marker must win.
+    assert details["upstream_message"] == "Not found"
+    assert transport.call_count == 1
+
+
+async def test_error_envelope_without_auth_marker_maps_by_message():
+    payload = {
+        "status": "ERROR",
+        "error": {"code": 5, "message": "Not found"},
+        "service": "api.wallet",
+        "result": None,
+    }
+    client, _ = make_client(json_handler(payload))
+    try:
+        with pytest.raises(NotFoundError):
+            await client.list_wallets()
+    finally:
+        await client.aclose()
+
+
+async def test_successful_body_is_not_mistaken_for_an_error(wallets_payload):
+    """A record containing an 'error' key must not trip the envelope detector."""
+    payload = {"status": "OK", "result": [{"id": "w_1", "name": "Cash", "error": None}]}
+    client, _ = make_client(json_handler(payload))
+    try:
+        assert await client.list_wallets() == payload
+    finally:
+        await client.aclose()
+
+
 async def test_probe_reports_status_without_raising(auth_error_payload):
     client, _ = make_client(json_handler(auth_error_payload, 401))
     try:
@@ -170,6 +212,21 @@ async def test_probe_reports_status_without_raising(auth_error_payload):
     assert result["reachable"] is True
     assert result["status_code"] == 401
     assert result["authenticated"] is False
+
+
+async def test_probe_sees_through_a_200_error_envelope(body_error_payload):
+    """Regression: a 200 + api.unauthorized body used to read as authenticated."""
+    client, _ = make_client(json_handler(body_error_payload))
+    try:
+        result = await client.probe("wallet_list")
+    finally:
+        await client.aclose()
+
+    assert result["status_code"] == 200
+    assert result["reachable"] is True
+    assert result["authenticated"] is False
+    assert result["ok"] is False
+    assert result["body_error"]["service"] == "api.unauthorized"
 
 
 async def test_unauthenticated_client_sends_no_auth_header():

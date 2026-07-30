@@ -9,6 +9,13 @@ endpoint paths are seeded from the archived `dionysio/spendee` wrapper and **may
 Treat every request/response shape as an assumption, not a fact. The architecture — not the endpoint
 list — is the durable part of the project; changes should preserve that.
 
+**The one upstream behaviour that has been verified against the live API (2026-07-30): failures
+arrive as `HTTP 200` with an error envelope in the body**, e.g.
+`{"status":"ERROR","error":{"code":5,"message":"Not found"},"service":"api.unauthorized"}`. Never
+add code that infers success from the status code alone — `errors/mapping.py::map_body_error` is the
+second half of the check, and `HTTPResult.is_success` requires both. Classification keys on
+`service`, because the `message` on an auth failure is a misleading "Not found".
+
 ## Commands
 
 ```bash
@@ -32,6 +39,9 @@ uv venv --python 3.11 && uv pip install -e ".[dev]"
 docker build -t spendee-mcp-server:local .
 docker compose run --rm -i spendee-mcp              # stdio
 docker compose --profile http up spendee-mcp-http   # http, MCP endpoint at /mcp
+
+# CasaOS variant: image-only, http, x-casaos metadata, host port 8770
+docker compose -f docker-compose.casaos.yml up -d
 ```
 
 To smoke-test the real protocol end to end, drive the process as an MCP client:

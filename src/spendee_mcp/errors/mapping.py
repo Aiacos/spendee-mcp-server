@@ -1,4 +1,14 @@
-"""HTTP status / transport failure -> domain error mapping."""
+"""HTTP status / transport failure / error-envelope -> domain error mapping.
+
+Spendee does **not** signal failures with HTTP status codes. Observed against the
+live API (2026-07-30), a rejected call answers ``HTTP 200`` with::
+
+    {"status": "ERROR", "error": {"code": 5, "message": "Not found"},
+     "service": "api.unauthorized", "result": null}
+
+So a status-only mapping would read that as success and hand back an empty list.
+Both signals are therefore mapped: the status code *and* the body envelope.
+"""
 
 from __future__ import annotations
 
@@ -101,4 +111,77 @@ def map_http_error(
     )
 
 
-__all__ = ["is_transient_status", "map_http_error", "extract_upstream_message"]
+def map_body_error(
+    payload: Any,
+    *,
+    method: str | None = None,
+    path: str | None = None,
+    request_id: str | None = None,
+) -> SpendeeError | None:
+    """Detect Spendee's in-body error envelope, returning ``None`` for a normal body.
+
+    Deliberately conservative: it only fires when the payload carries an explicit
+    ``status`` of ``ERROR``, so a legitimate record that happens to contain an
+    ``error`` key is not mistaken for a failure.
+
+    Classification prefers the ``service`` marker (``api.unauthorized``) over the
+    ``message``, because the observed message on an auth failure is a misleading
+    "Not found".
+    """
+    if not isinstance(payload, dict):
+        return None
+    status = payload.get("status")
+    if not isinstance(status, str) or status.strip().upper() != "ERROR":
+        return None
+
+    error_block = payload.get("error")
+    error_block = error_block if isinstance(error_block, dict) else {}
+
+    service = str(payload.get("service") or "").lower()
+    code = error_block.get("code")
+    upstream_message = extract_upstream_message(error_block) or extract_upstream_message(payload)
+
+    details: dict[str, Any] = {"status_code": 200, "upstream_status": "ERROR"}
+    if method:
+        details["method"] = method
+    if path:
+        details["path"] = path
+    if request_id:
+        details["request_id"] = request_id
+    if service:
+        details["upstream_service"] = service
+    if code is not None:
+        details["upstream_code"] = code
+    if upstream_message:
+        details["upstream_message"] = upstream_message
+
+    haystack = f"{service} {upstream_message or ''}".lower()
+
+    if "unauthor" in service or "forbidden" in service or "unauthenticated" in haystack:
+        return AuthenticationError(
+            "Spendee rejected the credentials (HTTP 200 with an error envelope). Check "
+            "SPENDEE_TOKEN, SPENDEE_AUTH_HEADER and SPENDEE_AUTH_SCHEME.",
+            details=details,
+        )
+    if "forbid" in haystack or "permission" in haystack:
+        return AuthorizationError("Spendee refused the request for this account.", details=details)
+    if "rate limit" in haystack or "too many" in haystack:
+        return RateLimitError("Spendee rate limit exceeded.", details=details)
+    if "not found" in haystack or "unknown" in haystack:
+        return NotFoundError(
+            "Spendee reported 'not found'. Either the resource does not exist or the "
+            "endpoint path in the internal registry is stale.",
+            details=details,
+        )
+    return UpstreamError(
+        f"Spendee returned an error envelope: {upstream_message or 'no message'}.",
+        details=details,
+    )
+
+
+__all__ = [
+    "is_transient_status",
+    "map_http_error",
+    "map_body_error",
+    "extract_upstream_message",
+]

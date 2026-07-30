@@ -23,6 +23,21 @@ Because the upstream contract is unverifiable, the architecture — not the endp
 durable part of this project. Every path lives in one dict, every response is parsed defensively,
 and every failure is mapped to a typed, machine-readable error.
 
+### What has actually been observed (2026-07-30)
+
+Probing `https://api.spendee.com` with an invalid token established the following. It is evidence,
+not documentation, and may change without notice:
+
+* the host resolves and answers, and `POST /v1/wallet-get-all` is a live route;
+* **failures come back as `HTTP 200` with an error envelope in the body**, not as 4xx:
+  `{"status":"ERROR","error":{"code":5,"message":"Not found"},"service":"api.unauthorized","result":null}`.
+  The `service` marker carries the real reason; the `message` ("Not found" for an auth failure) is
+  misleading. This server therefore maps **both** the status code and the body envelope — a
+  status-only reading would report an empty wallet list instead of an authentication error;
+* the CORS preflight advertises headers beyond `Authorization`: `Api-Uuid`, `Device-Uuid`,
+  `Spendee-Platform`, `Spendee-Version`. A real client probably sends some of these. If a valid
+  token still yields `api.unauthorized`, that is the next thing to investigate.
+
 ---
 
 ## Features
@@ -79,8 +94,10 @@ spendee-mcp-server/
 │  ├─ errors/              # hierarchy + mapping
 │  └─ utils/               # dates, pagination, redaction, normalize
 ├─ tests/
+├─ assets/spendee-icon.png     # app icon (see Credits)
 ├─ Dockerfile
-├─ docker-compose.yml
+├─ docker-compose.yml          # local dev: stdio (+ optional http profile)
+├─ docker-compose.casaos.yml   # CasaOS install: http + x-casaos metadata
 ├─ .env.example
 └─ pyproject.toml
 ```
@@ -120,6 +137,30 @@ docker compose --profile http up spendee-mcp-http
 uv venv --python 3.11 && uv pip install -e ".[dev]"
 .venv/bin/python -m spendee_mcp.server
 ```
+
+### 3b. Install on CasaOS
+
+`docker-compose.casaos.yml` is the CasaOS-ready variant: single service, HTTP transport, no `build:`
+and no `env_file:` (CasaOS manages the values from its UI), plus `x-casaos` metadata — title,
+bilingual description, category, and the Spendee icon.
+
+```bash
+# on the CasaOS host, from a checkout of this repo
+docker build -t spendee-mcp-server:local .
+```
+
+Then in CasaOS: **App Store → Custom Install → Import**, paste `docker-compose.casaos.yml`, set
+`SPENDEE_TOKEN`, and install. The app appears with the Spendee icon; the host port defaults to
+**8770** (`SPENDEE_MCP_PORT` overrides it, or edit the mapping in the CasaOS UI — 8000 is a crowded
+default on home servers). The MCP endpoint is `http://<casaos-host>:8770/mcp`.
+
+> ⚠️ CasaOS links to apps by LAN address, so this variant publishes the port on **all interfaces**.
+> The server has no authentication of its own and holds a Spendee token: run it only on a trusted
+> network, leave the write/delete flags off unless you need them, and prefer the stdio compose file
+> whenever the MCP client runs on the same machine.
+
+Opening the URL in a browser shows nothing useful — `/mcp` speaks the MCP protocol, not HTML. Point
+an MCP client at it instead.
 
 ### 4. Verify
 
@@ -226,13 +267,18 @@ Local Python, stdio:
 // {"wallet_id":"w_1","amount":12.5,"type":"expense","date":"2026-07-30","category_id":"c_1"}
 // Note: pass a POSITIVE amount; the sign comes from `type`.
 
-// Any failure →
+// Any failure → (this is a real response, from a live call with an invalid token)
 {
   "ok": false,
   "error": {
     "type": "authentication_error",
-    "message": "Spendee authentication failed. Check SPENDEE_TOKEN and the configured auth header.",
-    "details": { "status_code": 401, "method": "POST", "path": "v1/wallet-get-all" }
+    "message": "Spendee rejected the credentials (HTTP 200 with an error envelope). Check SPENDEE_TOKEN, SPENDEE_AUTH_HEADER and SPENDEE_AUTH_SCHEME.",
+    "details": {
+      "status_code": 200, "upstream_status": "ERROR", "method": "POST",
+      "path": "v1/wallet-get-all", "request_id": "0af2ed15ec02",
+      "upstream_service": "api.unauthorized", "upstream_code": 5,
+      "upstream_message": "Not found"
+    }
   },
   "meta": { "source": "spendee", "tool": "spendee_list_wallets" }
 }
@@ -246,15 +292,25 @@ Error `type` values: `configuration_error`, `capability_disabled`, `validation_e
 
 ## Troubleshooting
 
-**Everything returns `authentication_error` (401).**
-The token is missing, expired, or sent under the wrong header. Run `spendee_health_check`. If
-`token_configured` is true but `api_authenticated` is false, try
-`SPENDEE_AUTH_HEADER=X-Token` with `SPENDEE_AUTH_SCHEME=` (empty).
+**Everything returns `authentication_error` with `upstream_service: api.unauthorized`.**
+This is the live API's actual rejection (delivered as HTTP 200 — see *What has actually been
+observed*). The token is missing, expired, sent under the wrong header, or the request is missing
+headers a real Spendee client sends. In order: check `SPENDEE_TOKEN`; try
+`SPENDEE_AUTH_HEADER=X-Token` with `SPENDEE_AUTH_SCHEME=` (empty); then investigate the
+`Api-Uuid` / `Device-Uuid` / `Spendee-Platform` / `Spendee-Version` headers the API advertises.
 
 **Everything returns `not_found_error` (404).**
 The endpoint paths have drifted, or `SPENDEE_BASE_URL` is wrong. Every path lives in `ENDPOINTS` in
 `src/spendee_mcp/clients/spendee_client.py` — patch it there and restart. Call
 `spendee_discover_capabilities` with `probe_endpoints=true` to see which routes still answer.
+Note that a *stale path* and a *bad token* can look alike: the API answers an auth failure with the
+message "Not found", so trust `upstream_service` over `upstream_message`.
+
+**A tool returns an empty list and you expected data.**
+Check `meta` and `spendee_health_check` first. This server treats Spendee's HTTP-200 error envelope
+as an error precisely so that "not authenticated" never masquerades as "no records", but a genuinely
+empty wallet looks the same as a wallet whose payload shape drifted — the logs carry a
+`schema_drift` event in the latter case.
 
 **`schema_error` on a successful request.**
 Spendee returned something that is not JSON — usually an HTML page, meaning the base URL points at
@@ -291,11 +347,21 @@ Tests use `httpx.MockTransport`, so the suite never opens a socket and needs no 
 
 ## Roadmap
 
-* OAuth / session-based authentication as an alternative to a static token.
+* Identify the auth handshake a real client performs (`Api-Uuid`, `Device-Uuid`,
+  `Spendee-Platform`, `Spendee-Version`) and support it as an alternative to a static token.
 * Endpoint auto-discovery and a persisted "last known good" route map.
 * Transfers and recurring-transaction templates.
 * Richer read-only mode: aggregate analytics tools (spend by category, monthly summaries).
 * Optional response caching for wallets and categories.
+* Multi-arch image published to a registry, so CasaOS can pull instead of building locally.
+
+---
+
+## Credits
+
+The app icon (`assets/spendee-icon.png`, and the URL referenced by the CasaOS metadata) is
+Spendee's own logo, used solely to identify which service this unofficial integration talks to. It
+is the property of Spendee and is not covered by this project's licence.
 
 ---
 

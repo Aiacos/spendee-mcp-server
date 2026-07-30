@@ -1,0 +1,153 @@
+# CasaOS-ready compose file.
+#
+# Differences from the development docker-compose.yml, all forced by how CasaOS
+# installs apps:
+#
+#   * no `build:` — CasaOS pulls or reuses an image, it never builds one.
+#     Build it once on the CasaOS host:  docker build -t spendee-mcp-server:local .
+#   * no `env_file:` — there is no .env on the host; CasaOS stores and edits the
+#     values below through its own UI.
+#   * HTTP transport, not stdio — a CasaOS app needs a port to be manageable.
+#   * a real TCP healthcheck instead of the image's import-only default, so the
+#     CasaOS dashboard reports the actual state of the listener.
+#
+# ⚠️ SECURITY: this publishes port 8000 on every interface, because CasaOS links
+# to apps by LAN address. The server has no authentication of its own and holds a
+# Spendee token, so anyone who can reach the port can read (and, with the write
+# flags on, modify) the account. Run it only on a trusted network, keep
+# SPENDEE_ENABLE_WRITE_TOOLS/DELETE_TOOLS off unless needed, and prefer the stdio
+# compose file when the MCP client runs on the same machine.
+
+name: spendee-mcp-server
+
+services:
+  spendee-mcp:
+    image: spendee-mcp-server:local
+    container_name: spendee-mcp
+    network_mode: bridge
+    restart: unless-stopped
+
+    environment:
+      # --- required ---------------------------------------------------------
+      SPENDEE_TOKEN: ""
+      # --- connection (change only if the API moves) ------------------------
+      SPENDEE_BASE_URL: https://api.spendee.com
+      SPENDEE_AUTH_HEADER: Authorization
+      SPENDEE_AUTH_SCHEME: Bearer
+      SPENDEE_TIMEOUT_SECONDS: "30"
+      SPENDEE_RETRY_ATTEMPTS: "3"
+      # --- capability flags (safe-by-default) -------------------------------
+      SPENDEE_ENABLE_WRITE_TOOLS: "false"
+      SPENDEE_ENABLE_DELETE_TOOLS: "false"
+      SPENDEE_ENABLE_BUDGET_TOOLS: "true"
+      # --- transport --------------------------------------------------------
+      MCP_TRANSPORT: http
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "8000"
+      # --- observability ----------------------------------------------------
+      LOG_LEVEL: INFO
+      LOG_FORMAT: json
+
+    # Host port is overridable because 8000 is a crowded default on home servers;
+    # CasaOS also lets you remap it from its UI. Keep x-casaos.port_map in sync.
+    ports:
+      - "${SPENDEE_MCP_PORT:-8770}:8000"
+
+    # The process needs nothing but outbound HTTPS.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import socket; socket.create_connection(('127.0.0.1', 8000), 3).close()"
+      interval: 60s
+      timeout: 10s
+      start_period: 15s
+      retries: 3
+
+    x-casaos:
+      envs:
+        - container: SPENDEE_TOKEN
+          description:
+            en_us: "Required. Spendee access token. Without it only the diagnostic tools work."
+            it_it: "Obbligatorio. Token di accesso Spendee. Senza, funzionano solo i tool diagnostici."
+        - container: SPENDEE_ENABLE_WRITE_TOOLS
+          description:
+            en_us: "Allow creating and updating transactions/budgets. Keep false unless needed."
+            it_it: "Abilita creazione e modifica di transazioni/budget. Lascia false se non serve."
+        - container: SPENDEE_ENABLE_DELETE_TOOLS
+          description:
+            en_us: "Allow deleting transactions/budgets. Irreversible — keep false."
+            it_it: "Abilita l'eliminazione di transazioni/budget. Irreversibile — lascia false."
+        - container: SPENDEE_ENABLE_BUDGET_TOOLS
+          description:
+            en_us: "Expose the budget tool group."
+            it_it: "Espone il gruppo di tool sui budget."
+        - container: SPENDEE_BASE_URL
+          description:
+            en_us: "Spendee API base URL. Change this first if every call returns 404."
+            it_it: "URL base dell'API Spendee. Da cambiare per primo se tutte le chiamate danno 404."
+        - container: LOG_LEVEL
+          description:
+            en_us: "DEBUG, INFO, WARNING or ERROR."
+            it_it: "DEBUG, INFO, WARNING o ERROR."
+      ports:
+        - container: "8000"
+          description:
+            en_us: "MCP streamable-HTTP endpoint, served at /mcp. Not a web UI. Host port defaults to 8770."
+            it_it: "Endpoint MCP streamable-HTTP, su /mcp. Non è un'interfaccia web. Porta host di default 8770."
+      volumes: []
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: spendee-mcp
+  store_app_id: spendee-mcp-server
+  author: Aiacos
+  developer: Aiacos
+  category: Utilities
+  icon: https://www.spendee.com/build/images/favicons/android-icon-192x192.png
+  thumbnail: https://www.spendee.com/build/images/favicons/android-icon-192x192.png
+  screenshot_link: []
+  scheme: http
+  port_map: "8770"
+  index: /mcp
+  title:
+    en_us: Spendee MCP
+    it_it: Spendee MCP
+  tagline:
+    en_us: Unofficial MCP server for Spendee — wallets, transactions, budgets.
+    it_it: Server MCP non ufficiale per Spendee — wallet, transazioni, budget.
+  description:
+    en_us: >-
+      Exposes Spendee wallets, categories, transactions and budgets as Model Context Protocol
+      tools, so an AI assistant can read (and optionally write) your personal finance data.
+      Unofficial and not affiliated with Spendee: the upstream API is undocumented and may
+      change at any time. Write and delete tools are disabled by default.
+    it_it: >-
+      Espone wallet, categorie, transazioni e budget di Spendee come tool Model Context
+      Protocol, così un assistente AI può leggere (e opzionalmente scrivere) i tuoi dati
+      finanziari. Non ufficiale e non affiliato a Spendee: l'API upstream non è documentata e
+      può cambiare in qualsiasi momento. I tool di scrittura ed eliminazione sono disattivati
+      di default.
+  tips:
+    before_install:
+      en_us: >-
+        Build the image on this host first: docker build -t spendee-mcp-server:local .
+        Then set SPENDEE_TOKEN. The endpoint at /mcp speaks MCP, not HTML — opening it in a
+        browser is expected to show nothing useful. It has no authentication of its own, so
+        keep it on a trusted network.
+      it_it: >-
+        Prima costruisci l'immagine su questo host: docker build -t spendee-mcp-server:local .
+        Poi imposta SPENDEE_TOKEN. L'endpoint /mcp parla MCP, non HTML: aprirlo nel browser
+        non mostrerà nulla di utile. Non ha autenticazione propria, quindi tienilo su una rete
+        fidata.

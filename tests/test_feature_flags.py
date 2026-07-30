@@ -117,3 +117,16 @@ async def test_health_check_probe_detects_rejected_credentials(auth_error_payloa
     assert transport.call_count == 1
     # The report must never echo the credential itself.
     assert "test-token-abc123" not in repr(result)
+
+
+async def test_health_check_does_not_report_a_200_error_envelope_as_healthy(
+    body_error_payload,
+):
+    """Regression against the live API's HTTP-200-with-error behaviour."""
+    bundle, _ = make_bundle(json_handler(body_error_payload))
+    result = await call_tool(bundle, "spendee_health_check", probe=True)
+
+    checks = {check["name"]: check["ok"] for check in result["data"]["checks"]}
+    assert checks["api_reachable"] is True
+    assert checks["api_authenticated"] is False
+    assert result["data"]["status"] == "degraded"

@@ -1,0 +1,11 @@
+{
+  "status": "ERROR",
+  "error": {
+    "code": 5,
+    "message": "Not found"
+  },
+  "version": "v1.0",
+  "service": "api.unauthorized",
+  "timestamp": "2026-07-30 12:00:21.037011",
+  "result": null
+}
