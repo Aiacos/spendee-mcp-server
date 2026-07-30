@@ -34,6 +34,9 @@ services:
       # works for accounts that have a password (not Google/Apple/Facebook).
       SPENDEE_EMAIL: ""
       SPENDEE_PASSWORD: ""
+      # For Google/Apple/Facebook accounts (no password): a captured Firebase
+      # refresh token regenerates access tokens forever. See scripts/capture_token.py.
+      SPENDEE_REFRESH_TOKEN: ""
       # Without a client-identity header the live API answers "api.unauthorized"
       # to everything, before it even looks at the token. The web client sends
       # Device-Uuid; Api-Uuid belongs to the mobile apps. Copy from a real session.
@@ -84,12 +87,22 @@ services:
       start_period: 15s
       retries: 3
 
+    # CasaOS reads the per-service icon from this label. Replace with a locally
+    # hosted URL (e.g. http://<casaos-host>/spendee-icon.png) if you prefer not to
+    # depend on spendee.com at render time; assets/spendee-icon.png is included.
+    labels:
+      icon: https://www.spendee.com/build/images/favicons/android-icon-192x192.png
+
     x-casaos:
       envs:
         - container: SPENDEE_TOKEN
           description:
-            en_us: "Required. Spendee access token. Without it only the diagnostic tools work."
-            it_it: "Obbligatorio. Token di accesso Spendee. Senza, funzionano solo i tool diagnostici."
+            en_us: "A captured Spendee access token. Expires in ~1h; prefer SPENDEE_REFRESH_TOKEN."
+            it_it: "Token di accesso Spendee catturato. Scade in ~1h; preferisci SPENDEE_REFRESH_TOKEN."
+        - container: SPENDEE_REFRESH_TOKEN
+          description:
+            en_us: "Firebase refresh token from a browser session (scripts/capture_token.py). Regenerates access tokens indefinitely — the path for Google/Apple/Facebook accounts."
+            it_it: "Refresh token Firebase da una sessione browser (scripts/capture_token.py). Rigenera i token all'infinito — la via per account Google/Apple/Facebook."
         - container: SPENDEE_EMAIL
           description:
             en_us: "Optional. With SPENDEE_PASSWORD the server signs in through Firebase and refreshes the token itself, instead of you re-capturing it hourly."
@@ -139,6 +152,7 @@ x-casaos:
     - arm64
   main: spendee-mcp
   store_app_id: spendee-mcp-server
+  is_uncontrolled: false
   author: Aiacos
   developer: Aiacos
   category: Utilities
@@ -149,6 +163,8 @@ x-casaos:
   port_map: "8770"
   index: /mcp
   title:
+    # `custom` is the label CasaOS shows on the tile.
+    custom: Spendee MCP
     en_us: Spendee MCP
     it_it: Spendee MCP
   tagline:
@@ -170,9 +186,10 @@ x-casaos:
     before_install:
       en_us: >-
         Build the image on this host first: docker build -t spendee-mcp-server:local .
-        Then set SPENDEE_TOKEN. The endpoint at /mcp speaks MCP, not HTML — opening it in a
-        browser is expected to show nothing useful. It has no authentication of its own, so
-        keep it on a trusted network.
+        Then set credentials: SPENDEE_REFRESH_TOKEN (from scripts/capture_token.py — works for
+        Google/Apple/Facebook accounts), or SPENDEE_TOKEN. The endpoint at /mcp speaks MCP, not
+        HTML — opening it in a browser shows nothing useful. It has no authentication of its own,
+        so keep it on a trusted network.
       it_it: >-
         Prima costruisci l'immagine su questo host: docker build -t spendee-mcp-server:local .
         Poi imposta SPENDEE_TOKEN. L'endpoint /mcp parla MCP, non HTML: aprirlo nel browser

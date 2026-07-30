@@ -275,10 +275,19 @@ bilingual description, category, and the Spendee icon.
 docker build -t spendee-mcp-server:local .
 ```
 
-Then in CasaOS: **App Store → Custom Install → Import**, paste `docker-compose.casaos.yml`, set
-`SPENDEE_TOKEN`, and install. The app appears with the Spendee icon; the host port defaults to
-**8770** (`SPENDEE_MCP_PORT` overrides it, or edit the mapping in the CasaOS UI — 8000 is a crowded
-default on home servers). The MCP endpoint is `http://<casaos-host>:8770/mcp`.
+Then either import `docker-compose.casaos.yml` via **App Store → Custom Install → Import** in the UI,
+or install from the CLI:
+
+```bash
+casaos-cli app-management install -f docker-compose.casaos.yml
+```
+
+The app appears as **Spendee MCP** with the Spendee icon. Set `SPENDEE_REFRESH_TOKEN` (from
+`scripts/capture_token.py`) or `SPENDEE_TOKEN`. The host port defaults to **8770** (`SPENDEE_MCP_PORT`
+overrides it — 8000 is a crowded default on home servers). The MCP endpoint is
+`http://<casaos-host>:8770/mcp`. The tile's icon comes from `labels.icon` / `x-casaos.icon`; point
+it at a locally hosted copy of `assets/spendee-icon.png` (e.g. under `/var/lib/casaos/www/`) if you
+would rather not fetch it from spendee.com at render time.
 
 > ⚠️ CasaOS links to apps by LAN address, so this variant publishes the port on **all interfaces**.
 > The server has no authentication of its own and holds a Spendee token: run it only on a trusted
