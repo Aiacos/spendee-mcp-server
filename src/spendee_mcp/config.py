@@ -13,6 +13,12 @@ from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Transport = Literal["stdio", "http", "sse"]
+AuthMode = Literal["firebase", "static_token", "none"]
+
+#: Where Spendee's web app publishes its Firebase config. The web API key it
+#: contains is a public identifier (it ships in every browser bundle), but it can
+#: be rotated, so it is discovered at runtime instead of being hardcoded.
+DEFAULT_FIREBASE_CONFIG_URL = "https://app.spendee.com/firebase-config"
 
 #: Capability strings surfaced in tool ``meta.capabilities`` and by
 #: ``spendee_discover_capabilities``. Stable identifiers, additive only.
@@ -49,6 +55,19 @@ class Settings(BaseSettings):
     # / Spendee-Version; Api-Uuid belongs to the mobile apps. They identify the
     # *client application*, not the user — copy them from an authenticated session
     # of the official client (see README).
+    # --- Firebase sign-in (optional alternative to a captured token) --------
+    # Spendee's web app authenticates through Firebase and uses the resulting ID
+    # token as the bearer. Supplying an email/password lets this server sign in
+    # and refresh on its own; a token captured by hand expires in about an hour.
+    # Only works for accounts that HAVE a password: an account created with
+    # "Sign in with Google/Apple/Facebook" has none.
+    email: str | None = Field(default=None, alias="SPENDEE_EMAIL")
+    password: SecretStr | None = Field(default=None, alias="SPENDEE_PASSWORD")
+    firebase_api_key: SecretStr | None = Field(default=None, alias="SPENDEE_FIREBASE_API_KEY")
+    firebase_config_url: str = Field(
+        default=DEFAULT_FIREBASE_CONFIG_URL, alias="SPENDEE_FIREBASE_CONFIG_URL"
+    )
+
     api_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_API_UUID")
     device_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_DEVICE_UUID")
     platform: str | None = Field(default=None, alias="SPENDEE_PLATFORM")
@@ -104,6 +123,26 @@ class Settings(BaseSettings):
         token = self.token.get_secret_value() if self.token else ""
         return bool(token.strip())
 
+    @property
+    def has_login_credentials(self) -> bool:
+        password = _secret_str(self.password)
+        return bool((self.email or "").strip() and password)
+
+    @property
+    def auth_mode(self) -> AuthMode:
+        """How this server will authenticate.
+
+        Firebase sign-in wins when both are configured: it is the more explicit
+        choice, and it keeps working after a captured token expires.
+        """
+        if self.has_login_credentials:
+            return "firebase"
+        return "static_token" if self.has_token else "none"
+
+    @property
+    def is_authenticated(self) -> bool:
+        return self.auth_mode != "none"
+
     def auth_headers(self) -> dict[str, str]:
         """Build the auth header, or an empty dict when unauthenticated.
 
@@ -156,7 +195,9 @@ class Settings(BaseSettings):
         return {
             "base_url": self.base_url,
             "auth_header": self.auth_header,
+            "auth_mode": self.auth_mode,
             "token_configured": self.has_token,
+            "login_configured": self.has_login_credentials,
             # Names only: Api-Uuid identifies the client app and is credential-like.
             "client_headers": self.configured_client_headers,
             "timeout_seconds": self.timeout_seconds,

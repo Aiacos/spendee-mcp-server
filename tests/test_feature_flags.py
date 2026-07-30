@@ -101,7 +101,7 @@ async def test_health_check_reports_missing_token_without_probing():
     result = await call_tool(bundle, "spendee_health_check", probe=False)
 
     checks = {check["name"]: check["ok"] for check in result["data"]["checks"]}
-    assert checks["token_configured"] is False
+    assert checks["credentials_configured"] is False
     assert result["data"]["status"] == "degraded"
     assert transport.call_count == 0
 
@@ -111,7 +111,7 @@ async def test_health_check_probe_detects_rejected_credentials(auth_error_payloa
     result = await call_tool(bundle, "spendee_health_check", probe=True)
 
     checks = {check["name"]: check["ok"] for check in result["data"]["checks"]}
-    assert checks["token_configured"] is True
+    assert checks["credentials_configured"] is True
     assert checks["api_reachable"] is True
     assert checks["api_authenticated"] is False
     assert transport.call_count == 1

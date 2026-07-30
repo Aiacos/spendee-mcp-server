@@ -120,14 +120,22 @@ def main() -> None:
         write_tools=settings.enable_write_tools,
         delete_tools=settings.enable_delete_tools,
         budget_tools=settings.enable_budget_tools,
-        token_configured=settings.has_token,
+        auth_mode=settings.auth_mode,
         base_url=settings.base_url,
         tools=sorted(bundle.tools),
     )
-    if not settings.has_token:
+    if not settings.is_authenticated:
         logger.warning(
-            "token_missing",
-            hint="Set SPENDEE_TOKEN; only diagnostic tools will work without it.",
+            "credentials_missing",
+            hint=(
+                "Set SPENDEE_TOKEN, or SPENDEE_EMAIL and SPENDEE_PASSWORD; only diagnostic "
+                "tools will work without credentials."
+            ),
+        )
+    elif settings.auth_mode == "firebase" and settings.has_token:
+        logger.warning(
+            "credentials_ambiguous",
+            hint="Both SPENDEE_TOKEN and SPENDEE_EMAIL/PASSWORD are set; Firebase sign-in wins.",
         )
 
     _run(bundle)

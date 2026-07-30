@@ -138,12 +138,60 @@ $EDITOR .env          # set SPENDEE_TOKEN and SPENDEE_API_UUID
 
 `.env` is git-ignored. Never commit a token.
 
-### How to obtain a token
+### Authentication: two options
 
-**There is no login endpoint to call.** Every `user-login` route on this API is retired (see *What
-has actually been observed*), so this server cannot exchange an email and password for a token, and
-it deliberately does not try. What you do instead is **copy the credentials your own authenticated
-session already uses**:
+There is no Spendee login endpoint left to call — every `user-login` route is retired. But the web
+app authenticates through **Firebase**, and that *is* scriptable. So you have a choice:
+
+| | Option A — capture a token | Option B — let the server log in |
+|---|---|---|
+| Setup | copy headers from your browser | set `SPENDEE_EMAIL` + `SPENDEE_PASSWORD` |
+| Expiry | re-capture roughly hourly | handled automatically |
+| Works with Google/Apple/Facebook sign-in | ✅ yes | ❌ no — those accounts have no password |
+| Stores your password | no | **yes**, in the environment |
+
+Option B is the convenient one, but it only works for accounts that have a password, and the
+container then holds that password. Option A works for every account and never stores it.
+
+#### Which one can your account use?
+
+An account created with "Sign in with Google/Apple/Facebook" has **no password**, so Option B cannot
+authenticate it. Check in one command:
+
+```bash
+KEY=$(curl -s https://app.spendee.com/firebase-config \
+      | python3 -c 'import sys,json;print(json.load(sys.stdin)["config"]["apiKey"])')
+curl -s -X POST "https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=$KEY" \
+     -H 'Content-Type: application/json' \
+     -d '{"identifier":"YOUR@EMAIL","continueUri":"https://app.spendee.com"}'
+```
+
+`"signinMethods":["password"]` → Option B works. `["google.com"]` (or `apple.com`, `facebook.com`) →
+use Option A, or add a password to your Spendee account first.
+
+#### Option B — Firebase sign-in
+
+```env
+SPENDEE_EMAIL=you@example.com
+SPENDEE_PASSWORD=your-spendee-password
+```
+
+That is all. The server signs in on startup, caches the ID token, and refreshes it two minutes
+before expiry; if the refresh token is ever revoked it silently signs in again. The Firebase API key
+is discovered from `app.spendee.com/firebase-config` (it is a public web key), or pin it with
+`SPENDEE_FIREBASE_API_KEY`. When both a token and login credentials are set, **sign-in wins**.
+
+Failures are named rather than generic: a social-only account is reported as
+*"This Spendee account signs in with google.com — it has no password"*, a wrong password as
+*"Check SPENDEE_PASSWORD"*.
+
+> One link in this chain is unverified: whether `api.spendee.com` accepts a Firebase ID token as its
+> bearer. It is what the web app does, but confirming it needs a real account —
+> `spendee_health_check` will tell you immediately.
+
+#### Option A — capture a token
+
+Copy the credentials your own authenticated session already uses:
 
 1. Sign in to the Spendee web app at <https://app.spendee.com> with your normal account.
 2. Open your browser's developer tools (`F12`) → **Network** tab, and enable "Preserve log".
@@ -167,8 +215,8 @@ session already uses**:
 
 Notes and caveats:
 
-* **Tokens expire.** When calls start failing with `api.forbidden`, repeat the capture. Nothing in
-  this server refreshes a session for you.
+* **Tokens expire.** When calls start failing with `api.forbidden`, repeat the capture — or switch
+  to Option B, which refreshes for you.
 * These are your real credentials to your real account: keep them in `.env` (git-ignored) or a
   Docker secret, never in the compose file or a commit.
 * Doing this on your own account is between you and Spendee's Terms of Service. Read them.
@@ -232,7 +280,10 @@ configured, whether the API is reachable, and whether the credentials were accep
 | Variable | Default | Notes |
 |---|---|---|
 | `SPENDEE_BASE_URL` | `https://api.spendee.com` | Verified reachable. Change if the API moves. |
-| `SPENDEE_TOKEN` | _(empty)_ | Required for all data tools. Env var or Docker secret only. |
+| `SPENDEE_TOKEN` | _(empty)_ | Option A: captured token. Env var or Docker secret only. |
+| `SPENDEE_EMAIL` | _(empty)_ | Option B: with the password, signs in through Firebase. |
+| `SPENDEE_PASSWORD` | _(empty)_ | Option B. Password accounts only, not social sign-in. |
+| `SPENDEE_FIREBASE_API_KEY` | _(discovered)_ | Public web key; fetched from Spendee when empty. |
 | `SPENDEE_AUTH_HEADER` | `Authorization` | Configurable because the real scheme is undocumented. |
 | `SPENDEE_AUTH_SCHEME` | `Bearer` | Set empty to send a bare token value. |
 | `SPENDEE_DEVICE_UUID` | _(empty)_ | Device id from your session. What the web client sends. |
@@ -254,10 +305,10 @@ Flags are read at startup: **restart the server after changing one.**
 
 ### Authentication caveat
 
-Authentication happens at two gates: **client identity** (`Api-Uuid`) and **user credentials**
-(`Authorization`). Both are pre-obtained values you capture from a real session — this server never
-performs a login, because the API no longer offers one. Should a usable login or refresh flow turn
-up, it belongs in `clients/spendee_client.py` alone; the MCP layer would not change.
+Authentication happens at two gates: **client identity** (`Device-Uuid` / `Api-Uuid`) and **user
+credentials** (`Authorization`). The client headers are always captured from a real session; the
+credential half can be either captured or minted through Firebase. Both live entirely in
+`clients/` — swapping the scheme again would not touch the MCP layer.
 
 ---
 
@@ -416,8 +467,7 @@ Tests use `httpx.MockTransport`, so the suite never opens a socket and needs no 
 
 ## Roadmap
 
-* Automatic token refresh, if a refresh flow can be identified — today an expired token means
-  re-capturing it by hand.
+* Social sign-in (Google/Apple/Facebook) without a browser, if an OAuth path can be identified.
 * Endpoint auto-discovery and a persisted "last known good" route map.
 * Transfers and recurring-transaction templates.
 * Richer read-only mode: aggregate analytics tools (spend by category, monthly summaries).

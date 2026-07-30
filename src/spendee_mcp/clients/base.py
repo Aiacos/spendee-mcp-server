@@ -8,7 +8,7 @@ from __future__ import annotations
 import json as jsonlib
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -78,6 +78,7 @@ class BaseAsyncHTTPClient:
         retry_backoff: float = 0.5,
         default_headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
+        auth_headers_provider: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -85,6 +86,9 @@ class BaseAsyncHTTPClient:
         self.retry_backoff = retry_backoff
         self._default_headers = dict(default_headers or {})
         self._transport = transport
+        # Resolved per request, so a token that is minted (and refreshed) at
+        # runtime is never frozen into the session headers.
+        self._auth_headers_provider = auth_headers_provider
         self._client: httpx.AsyncClient | None = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -181,11 +185,20 @@ class BaseAsyncHTTPClient:
         raise_for_status: bool,
     ) -> HTTPResult:
         url = "/" + path.lstrip("/")
+        # Resolved before the timer starts: a sign-in or token refresh is not
+        # part of the upstream request's latency.
+        auth_headers = (
+            dict(await self._auth_headers_provider()) if self._auth_headers_provider else None
+        )
         started = time.perf_counter()
 
         try:
             response = await self.client.request(
-                method.upper(), url, params=dict(params) or None, json=json_body
+                method.upper(),
+                url,
+                params=dict(params) or None,
+                json=json_body,
+                headers=auth_headers,
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             elapsed_ms = (time.perf_counter() - started) * 1000

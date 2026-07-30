@@ -70,13 +70,17 @@ async def test_invalid_list_input_returns_validation_error(kwargs, expected_frag
     assert transport.call_count == 0
 
 
-async def test_missing_token_is_a_configuration_error():
+async def test_missing_credentials_is_a_configuration_error():
+    """Neither a captured token nor login credentials: fail before any request."""
     bundle, transport = make_bundle(json_handler({"result": []}), SPENDEE_TOKEN="")
     result = await call_tool(bundle, "spendee_list_transactions", wallet_id="w_cash")
 
     assert result["ok"] is False
     assert result["error"]["type"] == "configuration_error"
-    assert result["error"]["details"]["missing_env"] == "SPENDEE_TOKEN"
+    assert result["error"]["details"]["missing_env"] == [
+        "SPENDEE_TOKEN",
+        "SPENDEE_EMAIL+SPENDEE_PASSWORD",
+    ]
     assert transport.call_count == 0
 
 

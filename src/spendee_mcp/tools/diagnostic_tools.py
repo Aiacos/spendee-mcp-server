@@ -53,8 +53,16 @@ def _hints(ctx: ToolContext, probes: list[dict[str, Any]]) -> list[str]:
             "user credentials were not. Check SPENDEE_TOKEN — it expires."
         )
 
-    if not ctx.settings.has_token:
-        hints.append("SPENDEE_TOKEN is empty; only the diagnostic tools can work.")
+    if not ctx.settings.is_authenticated:
+        hints.append(
+            "No credentials configured; only the diagnostic tools can work. Set "
+            "SPENDEE_TOKEN, or SPENDEE_EMAIL and SPENDEE_PASSWORD for Firebase sign-in."
+        )
+    elif ctx.settings.auth_mode == "firebase":
+        hints.append(
+            "Signing in through Firebase. This only works for accounts that have a "
+            "password — an account created with Google/Apple/Facebook has none."
+        )
 
     return hints
 
@@ -86,13 +94,15 @@ def register_diagnostic_tools(
         """
         checks: list[dict[str, Any]] = [
             {
-                "name": "token_configured",
-                "ok": ctx.settings.has_token,
-                "detail": (
-                    "SPENDEE_TOKEN is set"
-                    if ctx.settings.has_token
-                    else "SPENDEE_TOKEN is missing; all data tools will fail"
-                ),
+                "name": "credentials_configured",
+                "ok": ctx.settings.is_authenticated,
+                "detail": {
+                    "firebase": ("SPENDEE_EMAIL/SPENDEE_PASSWORD set; signing in through Firebase"),
+                    "static_token": "SPENDEE_TOKEN is set",
+                    "none": (
+                        "no credentials: set SPENDEE_TOKEN, or SPENDEE_EMAIL and SPENDEE_PASSWORD"
+                    ),
+                }[ctx.settings.auth_mode],
             },
             {
                 "name": "base_url",
@@ -105,7 +115,7 @@ def register_diagnostic_tools(
                 "detail": (
                     "sending: " + ", ".join(ctx.settings.configured_client_headers)
                     if ctx.settings.configured_client_headers
-                    else "none configured (Api-Uuid is what gets past api.unauthorized)"
+                    else "none configured (without one, every call is api.unauthorized)"
                 ),
             },
         ]

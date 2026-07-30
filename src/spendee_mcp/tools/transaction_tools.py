@@ -53,7 +53,7 @@ def register_transaction_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         is income. `meta.pagination.has_more` is a hint based on page fullness —
         the upstream API provides no reliable total count.
         """
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_TRANSACTIONS_READ)
         page = normalize_pagination(limit, offset)
         query = TransactionListQuery(
@@ -84,7 +84,7 @@ def register_transaction_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         ] = None,
     ) -> dict[str, Any]:
         """Get a single transaction by id, including amount, date, category and note."""
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_TRANSACTIONS_READ)
         transaction = await ctx.transactions.get_transaction(transaction_id, wallet_id)
         return ok_response(transaction.to_json_dict(), capabilities=ctx.capabilities(), count=1)
@@ -128,7 +128,7 @@ def register_transaction_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             This writes real financial data to the user's account. Confirm the
             wallet, amount and date with the user before calling it.
             """
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_TRANSACTIONS_WRITE)
             request = TransactionCreateRequest(
                 wallet_id=wallet_id,
@@ -169,7 +169,7 @@ def register_transaction_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             returns a bare acknowledgement, the transaction is re-read so the
             response always reflects persisted state.
             """
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_TRANSACTIONS_WRITE)
             request = TransactionUpdateRequest(
                 transaction_id=transaction_id,
@@ -204,7 +204,7 @@ def register_transaction_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             Requires `confirm=true`; without it the call is rejected before any
             request reaches Spendee.
             """
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_TRANSACTIONS_DELETE)
             if not confirm:
                 raise ValidationError(

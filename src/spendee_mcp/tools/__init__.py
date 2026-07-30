@@ -40,13 +40,18 @@ class ToolContext:
         self.transactions = TransactionService(self.client)
         self.budgets = BudgetService(self.client)
 
-    def require_token(self) -> None:
-        """Fail fast, and clearly, instead of sending an unauthenticated request."""
-        if not self.settings.has_token:
+    def require_auth(self) -> None:
+        """Fail fast, and clearly, instead of sending an unauthenticated request.
+
+        Either credential style satisfies this: a captured ``SPENDEE_TOKEN`` or a
+        ``SPENDEE_EMAIL``/``SPENDEE_PASSWORD`` pair for Firebase sign-in.
+        """
+        if not self.settings.is_authenticated:
             raise ConfigurationError(
-                "SPENDEE_TOKEN is not set. Set it in the environment (or .env) and restart "
-                "the server. Run spendee_health_check for a full configuration report.",
-                details={"missing_env": "SPENDEE_TOKEN"},
+                "No Spendee credentials configured. Set SPENDEE_TOKEN (captured from a real "
+                "session), or SPENDEE_EMAIL and SPENDEE_PASSWORD to sign in through Firebase. "
+                "Run spendee_health_check for a full configuration report.",
+                details={"missing_env": ["SPENDEE_TOKEN", "SPENDEE_EMAIL+SPENDEE_PASSWORD"]},
             )
 
     def require_capability(self, capability: str) -> None:

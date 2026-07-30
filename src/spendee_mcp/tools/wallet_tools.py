@@ -24,7 +24,7 @@ def register_wallet_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         and category tools. Each wallet includes id, name, currency and — when
         Spendee provides it — the current balance.
         """
-        ctx.require_token()
+        ctx.require_auth()
         wallets = await ctx.wallets.list_wallets()
         return ok_response(
             [wallet.to_json_dict() for wallet in wallets],
@@ -43,7 +43,7 @@ def register_wallet_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         Falls back to a filtered wallet list if the single-wallet endpoint is
         unavailable, so a stale upstream route degrades rather than fails.
         """
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_WALLETS_READ)
         wallet = await ctx.wallets.get_wallet(wallet_id)
         return ok_response(wallet.to_json_dict(), capabilities=ctx.capabilities(), count=1)

@@ -91,6 +91,24 @@ def test_safe_summary_reports_client_header_names_not_values():
     assert "secret-api-uuid" not in repr(summary)
 
 
+def test_auth_mode_prefers_firebase_when_both_are_configured():
+    assert make_settings().auth_mode == "static_token"
+    assert make_settings(SPENDEE_TOKEN="").auth_mode == "none"
+    assert make_settings(SPENDEE_EMAIL="a@b.c", SPENDEE_PASSWORD="pw").auth_mode == "firebase"
+    # Email without a password is not credentials.
+    assert make_settings(SPENDEE_TOKEN="", SPENDEE_EMAIL="a@b.c").auth_mode == "none"
+
+
+def test_safe_summary_never_contains_the_password():
+    settings = make_settings(SPENDEE_EMAIL="a@b.c", SPENDEE_PASSWORD="hunter2-secret")
+    summary = settings.safe_summary()
+
+    assert "hunter2-secret" not in repr(summary)
+    assert "hunter2-secret" not in repr(settings)
+    assert summary["auth_mode"] == "firebase"
+    assert summary["login_configured"] is True
+
+
 def test_safe_summary_never_contains_the_token():
     settings = make_settings(SPENDEE_TOKEN="super-secret-value")
     summary = settings.safe_summary()

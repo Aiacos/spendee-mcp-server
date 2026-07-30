@@ -28,8 +28,12 @@ services:
     restart: unless-stopped
 
     environment:
-      # --- required ---------------------------------------------------------
+      # --- credentials: EITHER a captured token, OR email+password ----------
       SPENDEE_TOKEN: ""
+      # Firebase sign-in: the server logs in and refreshes on its own. Only
+      # works for accounts that have a password (not Google/Apple/Facebook).
+      SPENDEE_EMAIL: ""
+      SPENDEE_PASSWORD: ""
       # Without a client-identity header the live API answers "api.unauthorized"
       # to everything, before it even looks at the token. The web client sends
       # Device-Uuid; Api-Uuid belongs to the mobile apps. Copy from a real session.
@@ -86,6 +90,14 @@ services:
           description:
             en_us: "Required. Spendee access token. Without it only the diagnostic tools work."
             it_it: "Obbligatorio. Token di accesso Spendee. Senza, funzionano solo i tool diagnostici."
+        - container: SPENDEE_EMAIL
+          description:
+            en_us: "Optional. With SPENDEE_PASSWORD the server signs in through Firebase and refreshes the token itself, instead of you re-capturing it hourly."
+            it_it: "Opzionale. Con SPENDEE_PASSWORD il server fa login via Firebase e rinnova il token da solo, invece di ricatturarlo ogni ora."
+        - container: SPENDEE_PASSWORD
+          description:
+            en_us: "Only works for accounts that have a password — an account created with Google/Apple/Facebook has none."
+            it_it: "Funziona solo per account con password — un account creato con Google/Apple/Facebook non ne ha una."
         - container: SPENDEE_DEVICE_UUID
           description:
             en_us: "Client id from a real web session. Without a client header every call is rejected as 'api.unauthorized'."

@@ -33,7 +33,7 @@ def register_category_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         The kind (expense/income) is inferred from the upstream payload and may be
         reported as "unknown" when Spendee omits the marker.
         """
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_CATEGORIES_READ)
         categories = await ctx.categories.list_categories(wallet_id, kind=kind)
         return ok_response(
@@ -57,7 +57,7 @@ def register_category_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         Spendee exposes no single-category endpoint, so this resolves the id
         against the category list for the given wallet.
         """
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_CATEGORIES_READ)
         category = await ctx.categories.get_category(category_id, wallet_id)
         return ok_response(category.to_json_dict(), capabilities=ctx.capabilities(), count=1)

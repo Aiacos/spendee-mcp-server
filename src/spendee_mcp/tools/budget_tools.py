@@ -38,7 +38,7 @@ def register_budget_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
         Wallet filtering is applied by this server, since the upstream endpoint
         takes no wallet parameter.
         """
-        ctx.require_token()
+        ctx.require_auth()
         ctx.require_capability(CAP_BUDGETS_READ)
         budgets = await ctx.budgets.list_budgets(wallet_id)
         return ok_response(
@@ -71,7 +71,7 @@ def register_budget_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             ends_at: Annotated[str | None, Field(description="End date, YYYY-MM-DD.")] = None,
         ) -> dict[str, Any]:
             """Create a budget. Writes to the user's real Spendee account."""
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_BUDGETS_WRITE)
             request = BudgetCreateRequest(
                 name=name,
@@ -112,7 +112,7 @@ def register_budget_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             ends_at: Annotated[str | None, Field(description="New end date, YYYY-MM-DD.")] = None,
         ) -> dict[str, Any]:
             """Partially update a budget. Only the fields you pass are changed."""
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_BUDGETS_WRITE)
             request = BudgetUpdateRequest(
                 budget_id=budget_id,
@@ -142,7 +142,7 @@ def register_budget_tools(mcp: FastMCP, ctx: ToolContext) -> list[str]:
             ] = False,
         ) -> dict[str, Any]:
             """Permanently delete a budget. Irreversible — ask the user first."""
-            ctx.require_token()
+            ctx.require_auth()
             ctx.require_capability(CAP_BUDGETS_DELETE)
             if not confirm:
                 raise ValidationError(

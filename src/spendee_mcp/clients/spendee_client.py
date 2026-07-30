@@ -35,6 +35,7 @@ from ..errors import AuthenticationError, AuthorizationError
 from ..logging_config import get_logger
 from ..utils.dates import to_api_date
 from .base import BaseAsyncHTTPClient, HTTPResult
+from .firebase_auth import FirebaseAuthenticator
 
 logger = get_logger(__name__)
 
@@ -114,7 +115,25 @@ class SpendeeClient(BaseAsyncHTTPClient):
         settings: Settings,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        auth_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
+        # Firebase sign-in mints a token per request (and refreshes it), so in
+        # that mode the auth header cannot live in the session defaults.
+        self.authenticator: FirebaseAuthenticator | None = None
+        if settings.auth_mode == "firebase":
+            self.authenticator = FirebaseAuthenticator(
+                email=(settings.email or "").strip(),
+                password=settings.password.get_secret_value(),  # type: ignore[union-attr]
+                api_key=(
+                    settings.firebase_api_key.get_secret_value()
+                    if settings.firebase_api_key
+                    else None
+                ),
+                config_url=settings.firebase_config_url,
+                timeout=settings.timeout_seconds,
+                transport=auth_transport,
+            )
+
         super().__init__(
             base_url=settings.base_url,
             timeout=settings.timeout_seconds,
@@ -123,11 +142,21 @@ class SpendeeClient(BaseAsyncHTTPClient):
             default_headers={
                 "User-Agent": settings.user_agent,
                 **settings.client_headers(),
-                **settings.auth_headers(),
+                # Only the static-token mode can pin the header up front.
+                **(settings.auth_headers() if self.authenticator is None else {}),
             },
             transport=transport,
+            auth_headers_provider=self._firebase_auth_headers if self.authenticator else None,
         )
         self.settings = settings
+
+    async def _firebase_auth_headers(self) -> dict[str, str]:
+        """Mint (or reuse) a Firebase ID token and shape it as the auth header."""
+        assert self.authenticator is not None  # guarded by the constructor
+        id_token = await self.authenticator.id_token()
+        scheme = self.settings.auth_scheme
+        value = f"{scheme} {id_token}".strip() if scheme else id_token
+        return {self.settings.auth_header: value}
 
     # -- generic ------------------------------------------------------------
     async def call(
