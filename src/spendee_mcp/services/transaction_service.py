@@ -73,14 +73,18 @@ def normalize_transaction(
         amount=amount,
         currency=to_str(pick(raw, "currency", "currencyCode", "currency_code")),
         type=_infer_type(raw, amount),  # type: ignore[arg-type]
-        date=coerce_datetime(pick(raw, "madeAt", "made_at", "date", "startDate", "occurredAt")),
+        # `start_date` is what the live API actually returns (verified 2026-07-30);
+        # the camelCase spellings are kept as fallbacks in case the shape drifts.
+        date=coerce_datetime(
+            pick(raw, "start_date", "madeAt", "made_at", "date", "startDate", "occurredAt")
+        ),
         category_id=category_id,
         category_name=category_name,
         note=to_str(pick(raw, "note", "notes", "description", "memo")),
         is_pending=to_bool(pick(raw, "isPending", "is_pending", "pending")),
         is_transfer=to_bool(pick(raw, "isTransfer", "is_transfer", "transfer")),
-        created_at=coerce_datetime(pick(raw, "createdAt", "created_at")),
-        updated_at=coerce_datetime(pick(raw, "updatedAt", "updated_at")),
+        created_at=coerce_datetime(pick(raw, "created", "createdAt", "created_at")),
+        updated_at=coerce_datetime(pick(raw, "modified", "updatedAt", "updated_at")),
     )
 
 
@@ -123,6 +127,12 @@ class TransactionService:
         # so the tool contract holds even if the API ignores the parameter.
         if query.category_id:
             transactions = [t for t in transactions if t.category_id == query.category_id]
+
+        # The API returns transactions in no useful order (verified 2026-07-30),
+        # so "the latest N" would otherwise be an arbitrary N. Sort newest-first
+        # here; records with no usable date sink to the end rather than being
+        # dropped, since a dateless record is still real data.
+        transactions.sort(key=lambda t: (t.date is not None, t.date), reverse=True)
         return transactions
 
     async def get_transaction(

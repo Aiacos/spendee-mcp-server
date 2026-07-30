@@ -83,21 +83,28 @@ ENDPOINTS: dict[str, Endpoint] = {
     ),
 }
 
-# --- Request body field names (upstream spelling, all unverified) -----------
-F_WALLET_ID = "walletId"
-F_WALLET_IDS = "walletIds"
-F_TRANSACTION_ID = "transactionId"
-F_CATEGORY_ID = "categoryId"
-F_CATEGORY_IDS = "categoryIds"
-F_BUDGET_ID = "budgetId"
-F_START_DATE = "startDate"
-F_END_DATE = "endDate"
+# --- Request body field names ----------------------------------------------
+# snake_case, VERIFIED against the live API (2026-07-30): the seed values from
+# the archived wrapper were camelCase, and the API does not error on an unknown
+# key — it silently ignores it. Sending `walletId` therefore returned
+# transactions from a *different* wallet entirely, which is far worse than a
+# failure. Any new field added here must be verified the same way: send it,
+# then confirm the response actually reflects it.
+F_WALLET_ID = "wallet_id"
+F_WALLET_IDS = "wallet_ids"
+F_TRANSACTION_ID = "transaction_id"
+F_CATEGORY_ID = "category_id"
+F_CATEGORY_IDS = "category_ids"
+F_BUDGET_ID = "budget_id"
+F_START_DATE = "start_date"
+F_END_DATE = "end_date"
 F_LIMIT = "limit"
 F_OFFSET = "offset"
 F_AMOUNT = "amount"
 F_CURRENCY = "currency"
 F_NOTE = "note"
-F_MADE_AT = "madeAt"
+#: The transaction's own date. Responses carry it as `start_date`.
+F_MADE_AT = "start_date"
 F_NAME = "name"
 F_PERIOD = "period"
 

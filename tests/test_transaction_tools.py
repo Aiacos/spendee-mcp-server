@@ -128,7 +128,7 @@ async def test_create_transaction_derives_the_sign_from_type():
     body = transport.body_of()
     assert body["amount"] == -12.5  # positive input, expense sign applied server-side
     assert body["currency"] == "EUR"
-    assert body["madeAt"] == "2026-07-30T00:00:00.000Z"
+    assert body["start_date"] == "2026-07-30T00:00:00.000Z"
 
 
 async def test_create_transaction_rejects_a_negative_amount():

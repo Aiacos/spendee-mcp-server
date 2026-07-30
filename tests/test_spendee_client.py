@@ -47,13 +47,15 @@ async def test_list_transactions_sends_filters_in_the_body():
         await client.aclose()
 
     body = transport.body_of()
+    # snake_case: verified against the live API. The API silently ignores
+    # unknown keys, so a camelCase filter returned the WRONG wallet's data.
     assert body == {
-        "walletId": "w_cash",
+        "wallet_id": "w_cash",
         "limit": 10,
         "offset": 20,
-        "startDate": "2026-07-01",
-        "endDate": "2026-07-31",
-        "categoryId": "c_groceries",
+        "start_date": "2026-07-01",
+        "end_date": "2026-07-31",
+        "category_id": "c_groceries",
     }
 
 
