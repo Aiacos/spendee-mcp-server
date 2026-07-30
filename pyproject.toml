@@ -46,6 +46,9 @@ packages = ["src/spendee_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Makes `tests.conftest` importable regardless of how pytest is invoked
+# (`pytest` directly, not only `python -m pytest`).
+pythonpath = ["."]
 asyncio_mode = "auto"
 filterwarnings = ["ignore::DeprecationWarning"]
 
