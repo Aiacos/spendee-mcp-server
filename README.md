@@ -373,14 +373,20 @@ SPENDEE_MCP_OAUTH_PASSWORD=choose-a-long-random-password
 SPENDEE_MCP_PUBLIC_URL=https://your-public-hostname/
 ```
 
-`SPENDEE_MCP_PUBLIC_URL` has to be genuinely reachable by the client, not just by you. A private
-LAN IP or a `tailscale serve` (tailnet-only) URL will **not** work for a cloud-mediated client like
-Claude Desktop: its connector infrastructure calls out over the public internet, so a private
-address just times out or 502s — that failure mode looks identical to a broken OAuth setup but has
-nothing to do with OAuth. Options that do work: a reverse-proxy hostname with a real certificate
-(what this project's own deployment uses — see *Install on CasaOS*), or `tailscale funnel` (real
-cert, but the endpoint becomes reachable by anyone on the public internet who has the URL — treat
-that URL as a secret, on top of the login password).
+`SPENDEE_MCP_PUBLIC_URL` has to be genuinely reachable by the client, not just by you, **on port
+443**. This was established the hard way against Claude's connector infrastructure:
+
+* a private LAN IP fails — the cloud-mediated client calls out over the public internet and just
+  gets a 502, which looks identical to a broken OAuth setup but has nothing to do with OAuth;
+* `tailscale serve` (tailnet-only) fails for the same reason;
+* `tailscale funnel` on a non-standard port also fails: Funnel only supports 443, 8443 and 10000,
+  and even on a valid one (10000, real certificate, verified reachable from the public internet by
+  pinning DNS to Tailscale's ingress) **not a single request ever arrived at the server**;
+* a **reverse-proxy hostname on port 443** works. That is what this deployment uses.
+
+The practical lesson: verify reachability from *outside* your own network. Testing from a machine
+inside the tailnet resolves the hostname to its internal address and silently takes a different
+path than the client will — that blind spot cost several rounds of debugging here.
 
 Once enabled, point your MCP client at `SPENDEE_MCP_PUBLIC_URL` and connect: the client registers
 itself automatically (dynamic client registration), redirects you to this server's login page, and
