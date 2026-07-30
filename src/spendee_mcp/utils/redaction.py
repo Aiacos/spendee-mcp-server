@@ -29,6 +29,12 @@ _SENSITIVE_KEY_PARTS: tuple[str, ...] = (
     "credential",
     "session",
     "signature",
+    # Client-identity headers: Api-Uuid gates access, so treat both as secrets.
+    # Listed explicitly rather than as a bare "uuid" so record ids stay readable.
+    "api_uuid",
+    "api-uuid",
+    "device_uuid",
+    "device-uuid",
 )
 
 _BEARER_RE = re.compile(r"\b(bearer|token|basic)\s+[A-Za-z0-9._\-+/=]{8,}", re.IGNORECASE)

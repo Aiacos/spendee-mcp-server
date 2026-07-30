@@ -30,6 +30,12 @@ services:
     environment:
       # --- required ---------------------------------------------------------
       SPENDEE_TOKEN: ""
+      # Without Api-Uuid the live API answers "api.unauthorized" to everything,
+      # before it even looks at the token. Copy both from a real Spendee session.
+      SPENDEE_API_UUID: ""
+      SPENDEE_DEVICE_UUID: ""
+      SPENDEE_PLATFORM: ""
+      SPENDEE_VERSION: ""
       # --- connection (change only if the API moves) ------------------------
       SPENDEE_BASE_URL: https://api.spendee.com
       SPENDEE_AUTH_HEADER: Authorization
@@ -79,6 +85,14 @@ services:
           description:
             en_us: "Required. Spendee access token. Without it only the diagnostic tools work."
             it_it: "Obbligatorio. Token di accesso Spendee. Senza, funzionano solo i tool diagnostici."
+        - container: SPENDEE_API_UUID
+          description:
+            en_us: "Required in practice. Client id copied from a real Spendee session; without it every call is rejected as 'api.unauthorized'."
+            it_it: "In pratica obbligatorio. Id client copiato da una sessione Spendee reale; senza, ogni chiamata è respinta come 'api.unauthorized'."
+        - container: SPENDEE_DEVICE_UUID
+          description:
+            en_us: "Device id from the same session. Optional but recommended."
+            it_it: "Id dispositivo dalla stessa sessione. Opzionale ma consigliato."
         - container: SPENDEE_ENABLE_WRITE_TOOLS
           description:
             en_us: "Allow creating and updating transactions/budgets. Keep false unless needed."

@@ -60,6 +60,37 @@ def test_auth_headers_empty_without_token():
     assert settings.auth_headers() == {}
 
 
+def test_client_headers_are_only_sent_when_configured():
+    assert make_settings().client_headers() == {}
+
+    configured = make_settings(
+        SPENDEE_API_UUID="api-uuid-value",
+        SPENDEE_DEVICE_UUID="device-uuid-value",
+        SPENDEE_PLATFORM="android",
+        SPENDEE_VERSION="4.9.0",
+    )
+    assert configured.client_headers() == {
+        "Api-Uuid": "api-uuid-value",
+        "Device-Uuid": "device-uuid-value",
+        "Spendee-Platform": "android",
+        "Spendee-Version": "4.9.0",
+    }
+
+
+def test_blank_client_headers_are_dropped_not_sent_empty():
+    settings = make_settings(SPENDEE_API_UUID="   ", SPENDEE_PLATFORM="", SPENDEE_DEVICE_UUID="d-1")
+    assert settings.client_headers() == {"Device-Uuid": "d-1"}
+    assert settings.configured_client_headers == ["Device-Uuid"]
+
+
+def test_safe_summary_reports_client_header_names_not_values():
+    settings = make_settings(SPENDEE_API_UUID="secret-api-uuid")
+    summary = settings.safe_summary()
+
+    assert summary["client_headers"] == ["Api-Uuid"]
+    assert "secret-api-uuid" not in repr(summary)
+
+
 def test_safe_summary_never_contains_the_token():
     settings = make_settings(SPENDEE_TOKEN="super-secret-value")
     summary = settings.safe_summary()

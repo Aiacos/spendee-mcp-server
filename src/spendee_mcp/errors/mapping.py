@@ -157,13 +157,30 @@ def map_body_error(
 
     haystack = f"{service} {upstream_message or ''}".lower()
 
-    if "unauthor" in service or "forbidden" in service or "unauthenticated" in haystack:
+    # Service markers are checked before message wording, and the two observed
+    # auth markers get different advice because they fail at different gates:
+    #   api.unauthorized -> the client-identity gate: no/unknown Api-Uuid
+    #   api.forbidden    -> client identified, user credentials rejected
+    if "unauthor" in service:
         return AuthenticationError(
-            "Spendee rejected the credentials (HTTP 200 with an error envelope). Check "
-            "SPENDEE_TOKEN, SPENDEE_AUTH_HEADER and SPENDEE_AUTH_SCHEME.",
+            "Spendee did not accept the client identity (HTTP 200 with an "
+            "'api.unauthorized' envelope). Set SPENDEE_API_UUID — without that header the "
+            "API rejects every call before it even looks at the token.",
             details=details,
         )
-    if "forbid" in haystack or "permission" in haystack:
+    if "forbidden" in service or "an-authentication-exception" in service:
+        return AuthenticationError(
+            "Spendee accepted the client but rejected the credentials (HTTP 200 with an "
+            "'api.forbidden' envelope). Check SPENDEE_TOKEN — tokens expire — and "
+            "SPENDEE_AUTH_HEADER / SPENDEE_AUTH_SCHEME.",
+            details=details,
+        )
+    if "unauthenticated" in haystack:
+        return AuthenticationError(
+            "Spendee rejected the credentials (HTTP 200 with an error envelope).",
+            details=details,
+        )
+    if "permission" in haystack or "not allowed" in haystack:
         return AuthorizationError("Spendee refused the request for this account.", details=details)
     if "rate limit" in haystack or "too many" in haystack:
         return RateLimitError("Spendee rate limit exceeded.", details=details)

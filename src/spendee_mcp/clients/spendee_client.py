@@ -122,6 +122,7 @@ class SpendeeClient(BaseAsyncHTTPClient):
             retry_backoff=settings.retry_backoff_seconds,
             default_headers={
                 "User-Agent": settings.user_agent,
+                **settings.client_headers(),
                 **settings.auth_headers(),
             },
             transport=transport,

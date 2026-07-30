@@ -34,9 +34,23 @@ not documentation, and may change without notice:
   The `service` marker carries the real reason; the `message` ("Not found" for an auth failure) is
   misleading. This server therefore maps **both** the status code and the body envelope — a
   status-only reading would report an empty wallet list instead of an authentication error;
-* the CORS preflight advertises headers beyond `Authorization`: `Api-Uuid`, `Device-Uuid`,
-  `Spendee-Platform`, `Spendee-Version`. A real client probably sends some of these. If a valid
-  token still yields `api.unauthorized`, that is the next thing to investigate.
+* the API gates requests on **client identity** before credentials. Bisecting the headers it
+  advertises (`Api-Uuid`, `Device-Uuid`, `Spendee-Platform`, `Spendee-Version`) against
+  `POST /v1/wallet-get-all` with no token:
+
+  | headers sent | `service` in the reply |
+  |---|---|
+  | none | `api.unauthorized` — "Not found" |
+  | `Api-Uuid` only | `api.forbidden` — "Not permitted" |
+  | `Device-Uuid` only | `api.an-authentication-exception-occurred` |
+  | `Spendee-Platform` and/or `Spendee-Version` only | `api.unauthorized` (no effect) |
+
+  So **`Api-Uuid` is the header that matters**: with it the request reaches the credential check,
+  without it nothing does. The same flip happens on a deliberately bogus path, which means the gate
+  is about the client, not about route recognition. This server sends all four when configured;
+* **the REST login endpoints are retired.** `POST /v1.4|1.5|1.6|1.7|1.8|1.9/user-login` all answer
+  *"The endpoint version is no longer supported."*, and `/v2*/user-login` is a hard 404. There is no
+  email/password login left on this API — see *How to obtain a token* below.
 
 ---
 
@@ -112,10 +126,47 @@ spendee-mcp-server/
 git clone <your-fork-url> spendee-mcp-server
 cd spendee-mcp-server
 cp .env.example .env
-$EDITOR .env          # set SPENDEE_TOKEN
+$EDITOR .env          # set SPENDEE_TOKEN and SPENDEE_API_UUID
 ```
 
 `.env` is git-ignored. Never commit a token.
+
+### How to obtain a token
+
+**There is no login endpoint to call.** Every `user-login` route on this API is retired (see *What
+has actually been observed*), so this server cannot exchange an email and password for a token, and
+it deliberately does not try. What you do instead is **copy the credentials your own authenticated
+session already uses**:
+
+1. Sign in to the Spendee web app at <https://app.spendee.com> with your normal account.
+2. Open your browser's developer tools (`F12`) → **Network** tab, and enable "Preserve log".
+3. Do something that loads data — switch wallet, open the transaction list. You will see requests to
+   `api.spendee.com`.
+4. Click one, open **Request Headers**, and copy:
+
+   | Header | Goes into |
+   |---|---|
+   | `Authorization` | `SPENDEE_TOKEN` (the value **after** `Bearer `) |
+   | `Api-Uuid` | `SPENDEE_API_UUID` |
+   | `Device-Uuid` | `SPENDEE_DEVICE_UUID` |
+   | `Spendee-Platform` | `SPENDEE_PLATFORM` |
+   | `Spendee-Version` | `SPENDEE_VERSION` |
+
+   If the header is named differently — say `X-Token` — set `SPENDEE_AUTH_HEADER=X-Token` and
+   `SPENDEE_AUTH_SCHEME=` (empty), which is exactly why those two knobs exist.
+5. Restart the server and run `spendee_health_check`. Its `hints` tell you which gate you are stuck
+   at: `api.unauthorized` means the `Api-Uuid` is missing or unknown, `api.forbidden` means the
+   client was accepted but the token was not.
+
+Notes and caveats:
+
+* **Tokens expire.** When calls start failing with `api.forbidden`, repeat the capture. Nothing in
+  this server refreshes a session for you.
+* These are your real credentials to your real account: keep them in `.env` (git-ignored) or a
+  Docker secret, never in the compose file or a commit.
+* Doing this on your own account is between you and Spendee's Terms of Service. Read them.
+* If the web app is unavailable to you, the same values can be captured from the mobile app with an
+  HTTPS-inspecting proxy, but that is a heavier setup and is not covered here.
 
 ### 2. Run with Docker (recommended)
 
@@ -173,10 +224,14 @@ configured, whether the API is reachable, and whether the credentials were accep
 
 | Variable | Default | Notes |
 |---|---|---|
-| `SPENDEE_BASE_URL` | `https://api.spendee.com` | **Unverified.** Change this first if everything 404s. |
+| `SPENDEE_BASE_URL` | `https://api.spendee.com` | Verified reachable. Change if the API moves. |
 | `SPENDEE_TOKEN` | _(empty)_ | Required for all data tools. Env var or Docker secret only. |
 | `SPENDEE_AUTH_HEADER` | `Authorization` | Configurable because the real scheme is undocumented. |
 | `SPENDEE_AUTH_SCHEME` | `Bearer` | Set empty to send a bare token value. |
+| `SPENDEE_API_UUID` | _(empty)_ | **Required in practice**: without it every call is `api.unauthorized`. |
+| `SPENDEE_DEVICE_UUID` | _(empty)_ | Device id from the same session. Recommended. |
+| `SPENDEE_PLATFORM` | _(empty)_ | e.g. `android`, `web`. Sent only when set. |
+| `SPENDEE_VERSION` | _(empty)_ | Client app version. Sent only when set. |
 | `SPENDEE_TIMEOUT_SECONDS` | `30` | Per-request total timeout. |
 | `SPENDEE_RETRY_ATTEMPTS` | `3` | Total attempts, transient failures only. |
 | `SPENDEE_RETRY_BACKOFF_SECONDS` | `0.5` | Exponential backoff base. |
@@ -192,10 +247,10 @@ Flags are read at startup: **restart the server after changing one.**
 
 ### Authentication caveat
 
-Spendee's public surface suggests OAuth-style authentication, but no usable flow is documented in
-material that could be verified for this project. This server therefore supports a single
-pre-obtained token, with a configurable header name and scheme. Adding OAuth means extending
-`clients/spendee_client.py` only — the MCP layer does not need to change.
+Authentication happens at two gates: **client identity** (`Api-Uuid`) and **user credentials**
+(`Authorization`). Both are pre-obtained values you capture from a real session — this server never
+performs a login, because the API no longer offers one. Should a usable login or refresh flow turn
+up, it belongs in `clients/spendee_client.py` alone; the MCP layer would not change.
 
 ---
 
@@ -292,12 +347,18 @@ Error `type` values: `configuration_error`, `capability_disabled`, `validation_e
 
 ## Troubleshooting
 
-**Everything returns `authentication_error` with `upstream_service: api.unauthorized`.**
-This is the live API's actual rejection (delivered as HTTP 200 — see *What has actually been
-observed*). The token is missing, expired, sent under the wrong header, or the request is missing
-headers a real Spendee client sends. In order: check `SPENDEE_TOKEN`; try
-`SPENDEE_AUTH_HEADER=X-Token` with `SPENDEE_AUTH_SCHEME=` (empty); then investigate the
-`Api-Uuid` / `Device-Uuid` / `Spendee-Platform` / `Spendee-Version` headers the API advertises.
+**`authentication_error` with `upstream_service: api.unauthorized`.**
+You are stuck at the *client identity* gate: `SPENDEE_API_UUID` is unset or no longer recognised.
+Re-capture it (*How to obtain a token*). The token is not the problem yet — the API has not looked
+at it.
+
+**`authentication_error` with `upstream_service: api.forbidden`.**
+The client was accepted and the *credentials* were rejected: `SPENDEE_TOKEN` is missing, expired or
+sent under the wrong header. Re-capture the token; if it still fails, try
+`SPENDEE_AUTH_HEADER=X-Token` with `SPENDEE_AUTH_SCHEME=` (empty).
+
+`spendee_health_check` prints exactly this diagnosis in its `hints` — start there rather than
+guessing.
 
 **Everything returns `not_found_error` (404).**
 The endpoint paths have drifted, or `SPENDEE_BASE_URL` is wrong. Every path lives in `ENDPOINTS` in
@@ -347,8 +408,8 @@ Tests use `httpx.MockTransport`, so the suite never opens a socket and needs no 
 
 ## Roadmap
 
-* Identify the auth handshake a real client performs (`Api-Uuid`, `Device-Uuid`,
-  `Spendee-Platform`, `Spendee-Version`) and support it as an alternative to a static token.
+* Automatic token refresh, if a refresh flow can be identified — today an expired token means
+  re-capturing it by hand.
 * Endpoint auto-discovery and a persisted "last known good" route map.
 * Transfers and recurring-transaction templates.
 * Richer read-only mode: aggregate analytics tools (spend by category, monthly summaries).

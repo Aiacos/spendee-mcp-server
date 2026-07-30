@@ -119,6 +119,27 @@ async def test_health_check_probe_detects_rejected_credentials(auth_error_payloa
     assert "test-token-abc123" not in repr(result)
 
 
+async def test_health_check_hints_at_the_missing_api_uuid(body_error_payload):
+    """api.unauthorized + no Api-Uuid is the exact symptom the hint exists for."""
+    bundle, _ = make_bundle(json_handler(body_error_payload))
+    result = await call_tool(bundle, "spendee_health_check", probe=True)
+
+    hints = " ".join(result["data"]["hints"])
+    assert "SPENDEE_API_UUID" in hints
+    header_check = next(c for c in result["data"]["checks"] if c["name"] == "client_headers")
+    assert "none configured" in header_check["detail"]
+
+
+async def test_health_check_hint_changes_once_api_uuid_is_set(body_error_payload):
+    bundle, _ = make_bundle(json_handler(body_error_payload), SPENDEE_API_UUID="a-uuid")
+    result = await call_tool(bundle, "spendee_health_check", probe=True)
+
+    hints = " ".join(result["data"]["hints"])
+    assert "may be stale" in hints
+    assert result["data"]["config"]["client_headers"] == ["Api-Uuid"]
+    assert "a-uuid" not in repr(result)
+
+
 async def test_health_check_does_not_report_a_200_error_envelope_as_healthy(
     body_error_payload,
 ):

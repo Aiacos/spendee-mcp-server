@@ -20,6 +20,43 @@ from . import ToolContext, tool_handler
 _PROBE_KEYS = ("wallet_list",)
 
 
+def _hints(ctx: ToolContext, probes: list[dict[str, Any]]) -> list[str]:
+    """Turn probe symptoms into the next concrete thing to try.
+
+    The mapping is empirical: probing the live API showed that a request without
+    ``Api-Uuid`` is answered ``api.unauthorized``, while the same request with it
+    reaches ``api.forbidden`` — i.e. the client gate is passed and only the user
+    credentials are missing.
+    """
+    hints: list[str] = []
+    services = {str((probe.get("body_error") or {}).get("service") or "") for probe in probes}
+
+    if any("unauthorized" in service for service in services):
+        if "Api-Uuid" not in ctx.settings.configured_client_headers:
+            hints.append(
+                "Spendee answered 'api.unauthorized'. This server sent no Api-Uuid header; "
+                "the live API only looks past that gate when Api-Uuid is present. Set "
+                "SPENDEE_API_UUID (and SPENDEE_DEVICE_UUID) to the values your official "
+                "Spendee client sends."
+            )
+        else:
+            hints.append(
+                "Spendee answered 'api.unauthorized' despite an Api-Uuid being sent. The "
+                "value may be stale, or the token is not accepted for this client identity."
+            )
+
+    if any("forbidden" in service for service in services):
+        hints.append(
+            "Spendee answered 'api.forbidden': the client identity was accepted but the "
+            "user credentials were not. Check SPENDEE_TOKEN — it expires."
+        )
+
+    if not ctx.settings.has_token:
+        hints.append("SPENDEE_TOKEN is empty; only the diagnostic tools can work.")
+
+    return hints
+
+
 def register_diagnostic_tools(
     mcp: FastMCP,
     ctx: ToolContext,
@@ -60,6 +97,15 @@ def register_diagnostic_tools(
                 "ok": True,
                 "detail": ctx.settings.base_url,
             },
+            {
+                "name": "client_headers",
+                "ok": True,
+                "detail": (
+                    "sending: " + ", ".join(ctx.settings.configured_client_headers)
+                    if ctx.settings.configured_client_headers
+                    else "none configured (Api-Uuid is what gets past api.unauthorized)"
+                ),
+            },
         ]
 
         probes: list[dict[str, Any]] = []
@@ -97,6 +143,7 @@ def register_diagnostic_tools(
                 "status": "healthy" if healthy else "degraded",
                 "checks": checks,
                 "probes": probes,
+                "hints": _hints(ctx, probes),
                 "config": ctx.settings.safe_summary(),
             },
             capabilities=ctx.capabilities(),

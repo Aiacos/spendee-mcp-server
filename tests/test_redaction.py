@@ -9,10 +9,26 @@ from spendee_mcp.utils.redaction import REDACTED, redact, redaction_processor
 
 @pytest.mark.parametrize(
     "key",
-    ["Authorization", "authorization", "SPENDEE_TOKEN", "access_token", "Cookie", "api_key"],
+    [
+        "Authorization",
+        "authorization",
+        "SPENDEE_TOKEN",
+        "access_token",
+        "Cookie",
+        "api_key",
+        "Api-Uuid",
+        "Device-Uuid",
+        "SPENDEE_API_UUID",
+    ],
 )
 def test_sensitive_keys_are_masked(key):
     assert redact({key: "super-secret"})[key] == REDACTED
+
+
+@pytest.mark.parametrize("key", ["uuid", "wallet_uuid", "id"])
+def test_record_identifiers_stay_readable(key):
+    """Only the credential-like *-uuid headers are masked, not record ids."""
+    assert redact({key: "w_cash"})[key] == "w_cash"
 
 
 def test_nested_structures_are_traversed():

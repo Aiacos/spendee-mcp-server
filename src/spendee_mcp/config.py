@@ -42,6 +42,16 @@ class Settings(BaseSettings):
     auth_header: str = Field(default="Authorization", alias="SPENDEE_AUTH_HEADER")
     auth_scheme: str = Field(default="Bearer", alias="SPENDEE_AUTH_SCHEME")
 
+    # --- Client identity headers -------------------------------------------
+    # Spendee's CORS policy advertises these, and probing confirmed they matter:
+    # sending Api-Uuid alone moves a request past the `api.unauthorized` gate.
+    # They identify the *client application*, not the user — copy them from an
+    # authenticated session of the official client (see README).
+    api_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_API_UUID")
+    device_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_DEVICE_UUID")
+    platform: str | None = Field(default=None, alias="SPENDEE_PLATFORM")
+    app_version: str | None = Field(default=None, alias="SPENDEE_VERSION")
+
     # --- HTTP behaviour -----------------------------------------------------
     timeout_seconds: float = Field(default=30.0, ge=1.0, le=300.0, alias="SPENDEE_TIMEOUT_SECONDS")
     retry_attempts: int = Field(default=3, ge=1, le=10, alias="SPENDEE_RETRY_ATTEMPTS")
@@ -104,6 +114,26 @@ class Settings(BaseSettings):
         value = f"{self.auth_scheme} {token}".strip() if self.auth_scheme else token
         return {self.auth_header: value}
 
+    def client_headers(self) -> dict[str, str]:
+        """Client-identity headers, omitting any that are not configured.
+
+        Sending a header with an empty value is worse than not sending it, so
+        unset values are dropped rather than defaulted: there is no sensible
+        invented value for a device identifier.
+        """
+        candidates: dict[str, str | None] = {
+            "Api-Uuid": _secret_str(self.api_uuid),
+            "Device-Uuid": _secret_str(self.device_uuid),
+            "Spendee-Platform": (self.platform or "").strip() or None,
+            "Spendee-Version": (self.app_version or "").strip() or None,
+        }
+        return {name: value for name, value in candidates.items() if value}
+
+    @property
+    def configured_client_headers(self) -> list[str]:
+        """Names (never values) of the client headers that will be sent."""
+        return sorted(self.client_headers())
+
     def capabilities(self) -> list[str]:
         """Capabilities currently enabled by configuration (flags only, no probing)."""
         caps = [CAP_WALLETS_READ, CAP_CATEGORIES_READ, CAP_TRANSACTIONS_READ]
@@ -125,6 +155,8 @@ class Settings(BaseSettings):
             "base_url": self.base_url,
             "auth_header": self.auth_header,
             "token_configured": self.has_token,
+            # Names only: Api-Uuid identifies the client app and is credential-like.
+            "client_headers": self.configured_client_headers,
             "timeout_seconds": self.timeout_seconds,
             "retry_attempts": self.retry_attempts,
             "transport": self.transport,
@@ -133,6 +165,13 @@ class Settings(BaseSettings):
             "budget_tools": self.enable_budget_tools,
             "log_level": self.log_level,
         }
+
+
+def _secret_str(value: SecretStr | None) -> str | None:
+    """Unwrap a SecretStr, treating blank as absent."""
+    if value is None:
+        return None
+    return value.get_secret_value().strip() or None
 
 
 @lru_cache(maxsize=1)

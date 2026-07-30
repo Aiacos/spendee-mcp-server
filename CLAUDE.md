@@ -9,12 +9,19 @@ endpoint paths are seeded from the archived `dionysio/spendee` wrapper and **may
 Treat every request/response shape as an assumption, not a fact. The architecture — not the endpoint
 list — is the durable part of the project; changes should preserve that.
 
-**The one upstream behaviour that has been verified against the live API (2026-07-30): failures
-arrive as `HTTP 200` with an error envelope in the body**, e.g.
-`{"status":"ERROR","error":{"code":5,"message":"Not found"},"service":"api.unauthorized"}`. Never
-add code that infers success from the status code alone — `errors/mapping.py::map_body_error` is the
-second half of the check, and `HTTPResult.is_success` requires both. Classification keys on
-`service`, because the `message` on an auth failure is a misleading "Not found".
+Two upstream behaviours **verified against the live API (2026-07-30)**:
+
+1. **Failures arrive as `HTTP 200` with an error envelope in the body**, e.g.
+   `{"status":"ERROR","error":{"code":5,"message":"Not found"},"service":"api.unauthorized"}`. Never
+   add code that infers success from the status code alone — `errors/mapping.py::map_body_error` is
+   the second half of the check and `HTTPResult.is_success` requires both. Classification keys on
+   `service`, because the `message` on an auth failure is a misleading "Not found".
+2. **Auth has two gates**, and the `service` marker says which one you failed:
+   `api.unauthorized` = client identity (the `Api-Uuid` header, `Settings.client_headers()`);
+   `api.forbidden` = client accepted, user token rejected. Both map to `AuthenticationError` but
+   with different remediation text, and `diagnostic_tools._hints()` turns them into next steps.
+   There is **no login endpoint** — every `user-login` version is retired — so credentials are
+   captured from a real session, never negotiated. Do not add a login flow without new evidence.
 
 ## Commands
 

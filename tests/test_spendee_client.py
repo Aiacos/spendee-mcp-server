@@ -177,6 +177,33 @@ async def test_http_200_error_envelope_is_an_authentication_error(body_error_pay
     assert transport.call_count == 1
 
 
+@pytest.mark.parametrize(
+    ("service", "expected_advice"),
+    [
+        # Observed live: no Api-Uuid -> the client-identity gate rejects the call.
+        ("api.unauthorized", "SPENDEE_API_UUID"),
+        # Observed live: Api-Uuid present, bad token -> credentials rejected.
+        ("api.forbidden", "SPENDEE_TOKEN"),
+    ],
+)
+async def test_auth_markers_give_gate_specific_advice(service, expected_advice):
+    payload = {
+        "status": "ERROR",
+        "error": {"code": 15, "message": "Not permitted"},
+        "service": service,
+        "result": None,
+    }
+    client, _ = make_client(json_handler(payload))
+    try:
+        with pytest.raises(AuthenticationError) as excinfo:
+            await client.list_wallets()
+    finally:
+        await client.aclose()
+
+    assert expected_advice in excinfo.value.message
+    assert excinfo.value.details["upstream_service"] == service
+
+
 async def test_error_envelope_without_auth_marker_maps_by_message():
     payload = {
         "status": "ERROR",
@@ -227,6 +254,39 @@ async def test_probe_sees_through_a_200_error_envelope(body_error_payload):
     assert result["authenticated"] is False
     assert result["ok"] is False
     assert result["body_error"]["service"] == "api.unauthorized"
+
+
+async def test_client_identity_headers_are_sent_when_configured(wallets_payload):
+    client, transport = make_client(
+        json_handler(wallets_payload),
+        SPENDEE_API_UUID="api-uuid-value",
+        SPENDEE_DEVICE_UUID="device-uuid-value",
+        SPENDEE_PLATFORM="android",
+        SPENDEE_VERSION="4.9.0",
+    )
+    try:
+        await client.list_wallets()
+    finally:
+        await client.aclose()
+
+    headers = transport.requests[0].headers
+    assert headers["Api-Uuid"] == "api-uuid-value"
+    assert headers["Device-Uuid"] == "device-uuid-value"
+    assert headers["Spendee-Platform"] == "android"
+    assert headers["Spendee-Version"] == "4.9.0"
+    # The token header must survive alongside them.
+    assert headers["Authorization"] == "Bearer test-token-abc123"
+
+
+async def test_unset_client_identity_headers_are_absent(wallets_payload):
+    client, transport = make_client(json_handler(wallets_payload))
+    try:
+        await client.list_wallets()
+    finally:
+        await client.aclose()
+
+    sent = {key.lower() for key in transport.requests[0].headers}
+    assert not sent & {"api-uuid", "device-uuid", "spendee-platform", "spendee-version"}
 
 
 async def test_unauthenticated_client_sends_no_auth_header():
