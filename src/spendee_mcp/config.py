@@ -44,9 +44,11 @@ class Settings(BaseSettings):
 
     # --- Client identity headers -------------------------------------------
     # Spendee's CORS policy advertises these, and probing confirmed they matter:
-    # sending Api-Uuid alone moves a request past the `api.unauthorized` gate.
-    # They identify the *client application*, not the user — copy them from an
-    # authenticated session of the official client (see README).
+    # with no client header every call is answered `api.unauthorized`, before the
+    # token is even considered. The web client sends Device-Uuid / Spendee-Platform
+    # / Spendee-Version; Api-Uuid belongs to the mobile apps. They identify the
+    # *client application*, not the user — copy them from an authenticated session
+    # of the official client (see README).
     api_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_API_UUID")
     device_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_DEVICE_UUID")
     platform: str | None = Field(default=None, alias="SPENDEE_PLATFORM")

@@ -31,18 +31,20 @@ def _hints(ctx: ToolContext, probes: list[dict[str, Any]]) -> list[str]:
     hints: list[str] = []
     services = {str((probe.get("body_error") or {}).get("service") or "") for probe in probes}
 
+    identity_headers = {"Api-Uuid", "Device-Uuid"} & set(ctx.settings.configured_client_headers)
     if any("unauthorized" in service for service in services):
-        if "Api-Uuid" not in ctx.settings.configured_client_headers:
+        if not identity_headers:
             hints.append(
-                "Spendee answered 'api.unauthorized'. This server sent no Api-Uuid header; "
-                "the live API only looks past that gate when Api-Uuid is present. Set "
-                "SPENDEE_API_UUID (and SPENDEE_DEVICE_UUID) to the values your official "
-                "Spendee client sends."
+                "Spendee answered 'api.unauthorized'. This server sent no client-identity "
+                "header, and the API rejects such calls before looking at the token. Set "
+                "SPENDEE_DEVICE_UUID (what the web client sends) or SPENDEE_API_UUID (mobile) "
+                "from a real Spendee session."
             )
         else:
             hints.append(
-                "Spendee answered 'api.unauthorized' despite an Api-Uuid being sent. The "
-                "value may be stale, or the token is not accepted for this client identity."
+                "Spendee answered 'api.unauthorized' even though "
+                f"{', '.join(sorted(identity_headers))} was sent. The value may be stale, or "
+                "it does not match the client this token was issued for."
             )
 
     if any("forbidden" in service for service in services):

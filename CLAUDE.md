@@ -17,11 +17,13 @@ Two upstream behaviours **verified against the live API (2026-07-30)**:
    the second half of the check and `HTTPResult.is_success` requires both. Classification keys on
    `service`, because the `message` on an auth failure is a misleading "Not found".
 2. **Auth has two gates**, and the `service` marker says which one you failed:
-   `api.unauthorized` = client identity (the `Api-Uuid` header, `Settings.client_headers()`);
+   `api.unauthorized` = client identity (`Settings.client_headers()`: the web client sends
+   `Device-Uuid`, the mobile apps `Api-Uuid`);
    `api.forbidden` = client accepted, user token rejected. Both map to `AuthenticationError` but
    with different remediation text, and `diagnostic_tools._hints()` turns them into next steps.
-   There is **no login endpoint** — every `user-login` version is retired — so credentials are
-   captured from a real session, never negotiated. Do not add a login flow without new evidence.
+   The legacy `user-login` REST endpoint is retired at every version; the web app authenticates
+   through **Firebase** (project `spendee-app`, public config at `app.spendee.com/firebase-config`,
+   email/password sign-in enabled). Credentials are captured from a real session, not negotiated.
 
 ## Commands
 

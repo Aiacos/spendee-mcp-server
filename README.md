@@ -45,9 +45,16 @@ not documentation, and may change without notice:
   | `Device-Uuid` only | `api.an-authentication-exception-occurred` |
   | `Spendee-Platform` and/or `Spendee-Version` only | `api.unauthorized` (no effect) |
 
-  So **`Api-Uuid` is the header that matters**: with it the request reaches the credential check,
-  without it nothing does. The same flip happens on a deliberately bogus path, which means the gate
-  is about the client, not about route recognition. This server sends all four when configured;
+  So the client-identity headers put the request on different code paths, and the same flip happens
+  on a deliberately bogus path — the gate is about the client, not about route recognition. Note
+  that **the web client sends `Device-Uuid`, `Spendee-Platform`, `Spendee-Version` and
+  `Authorization`, and no `Api-Uuid` at all** (its bundle defines exactly those four header names),
+  so `Api-Uuid` appears to belong to the mobile clients. Capture whichever your session actually
+  sends; this server omits the ones you leave unset;
+* the web app authenticates through **Firebase** (project `spendee-app`; its public config is served
+  at <https://app.spendee.com/firebase-config>), and Firebase email/password sign-in is enabled for
+  that project. The legacy `user-login` constant still sits in the bundle but the server rejects it,
+  i.e. it is dead code;
 * **the REST login endpoints are retired.** `POST /v1.4|1.5|1.6|1.7|1.8|1.9/user-login` all answer
   *"The endpoint version is no longer supported."*, and `/v2*/user-login` is a hard 404. There is no
   email/password login left on this API — see *How to obtain a token* below.
@@ -144,13 +151,13 @@ session already uses**:
    `api.spendee.com`.
 4. Click one, open **Request Headers**, and copy:
 
-   | Header | Goes into |
-   |---|---|
-   | `Authorization` | `SPENDEE_TOKEN` (the value **after** `Bearer `) |
-   | `Api-Uuid` | `SPENDEE_API_UUID` |
-   | `Device-Uuid` | `SPENDEE_DEVICE_UUID` |
-   | `Spendee-Platform` | `SPENDEE_PLATFORM` |
-   | `Spendee-Version` | `SPENDEE_VERSION` |
+   | Header | Goes into | Present in a web session? |
+   |---|---|---|
+   | `Authorization` | `SPENDEE_TOKEN` (the value **after** `Bearer `) | yes |
+   | `Device-Uuid` | `SPENDEE_DEVICE_UUID` | yes |
+   | `Spendee-Platform` | `SPENDEE_PLATFORM` | yes (e.g. `WEB`) |
+   | `Spendee-Version` | `SPENDEE_VERSION` | yes |
+   | `Api-Uuid` | `SPENDEE_API_UUID` | **no** — mobile clients only; skip it |
 
    If the header is named differently — say `X-Token` — set `SPENDEE_AUTH_HEADER=X-Token` and
    `SPENDEE_AUTH_SCHEME=` (empty), which is exactly why those two knobs exist.
@@ -228,10 +235,10 @@ configured, whether the API is reachable, and whether the credentials were accep
 | `SPENDEE_TOKEN` | _(empty)_ | Required for all data tools. Env var or Docker secret only. |
 | `SPENDEE_AUTH_HEADER` | `Authorization` | Configurable because the real scheme is undocumented. |
 | `SPENDEE_AUTH_SCHEME` | `Bearer` | Set empty to send a bare token value. |
-| `SPENDEE_API_UUID` | _(empty)_ | **Required in practice**: without it every call is `api.unauthorized`. |
-| `SPENDEE_DEVICE_UUID` | _(empty)_ | Device id from the same session. Recommended. |
-| `SPENDEE_PLATFORM` | _(empty)_ | e.g. `android`, `web`. Sent only when set. |
+| `SPENDEE_DEVICE_UUID` | _(empty)_ | Device id from your session. What the web client sends. |
+| `SPENDEE_PLATFORM` | _(empty)_ | e.g. `WEB`, `android`. Sent only when set. |
 | `SPENDEE_VERSION` | _(empty)_ | Client app version. Sent only when set. |
+| `SPENDEE_API_UUID` | _(empty)_ | Mobile-client id. Absent from web sessions; leave empty then. |
 | `SPENDEE_TIMEOUT_SECONDS` | `30` | Per-request total timeout. |
 | `SPENDEE_RETRY_ATTEMPTS` | `3` | Total attempts, transient failures only. |
 | `SPENDEE_RETRY_BACKOFF_SECONDS` | `0.5` | Exponential backoff base. |
@@ -348,9 +355,10 @@ Error `type` values: `configuration_error`, `capability_disabled`, `validation_e
 ## Troubleshooting
 
 **`authentication_error` with `upstream_service: api.unauthorized`.**
-You are stuck at the *client identity* gate: `SPENDEE_API_UUID` is unset or no longer recognised.
-Re-capture it (*How to obtain a token*). The token is not the problem yet — the API has not looked
-at it.
+You are stuck at the *client identity* gate: the request carries no client header the API
+recognises. Set `SPENDEE_DEVICE_UUID` (plus `SPENDEE_PLATFORM` / `SPENDEE_VERSION`) from your
+session — or `SPENDEE_API_UUID` if you captured a mobile one. The token is not the problem yet, the
+API has not looked at it.
 
 **`authentication_error` with `upstream_service: api.forbidden`.**
 The client was accepted and the *credentials* were rejected: `SPENDEE_TOKEN` is missing, expired or

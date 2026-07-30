@@ -164,8 +164,9 @@ def map_body_error(
     if "unauthor" in service:
         return AuthenticationError(
             "Spendee did not accept the client identity (HTTP 200 with an "
-            "'api.unauthorized' envelope). Set SPENDEE_API_UUID — without that header the "
-            "API rejects every call before it even looks at the token.",
+            "'api.unauthorized' envelope). Set SPENDEE_DEVICE_UUID (or SPENDEE_API_UUID for a "
+            "mobile session) — without a client header the API rejects every call before it "
+            "even looks at the token.",
             details=details,
         )
     if "forbidden" in service or "an-authentication-exception" in service:
