@@ -1,0 +1,39 @@
+{
+  "result": {
+    "transactions": [
+      {
+        "id": "t_1",
+        "walletId": "w_cash",
+        "amount": -12.5,
+        "currency": "EUR",
+        "madeAt": "2026-07-02T10:15:00.000Z",
+        "category": { "id": "c_groceries", "name": "Groceries" },
+        "note": "Market",
+        "isPending": false
+      },
+      {
+        "transactionId": "t_2",
+        "wallet_id": "w_cash",
+        "value": "1500.00",
+        "currency": "EUR",
+        "date": "2026-07-01",
+        "categoryId": "c_salary",
+        "categoryName": "Salary",
+        "description": "July salary"
+      },
+      {
+        "id": "t_3",
+        "walletId": "w_cash",
+        "amount": -4,
+        "type": "expense",
+        "madeAt": 1751533200000,
+        "categoryId": "c_groceries",
+        "note": null
+      },
+      {
+        "amount": -99,
+        "note": "record without an id, must be skipped"
+      }
+    ]
+  }
+}

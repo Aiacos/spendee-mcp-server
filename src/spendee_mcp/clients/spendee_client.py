@@ -1,0 +1,352 @@
+"""Spendee HTTP client.
+
+**Everything in this module is reverse-engineered.** Spendee publishes no stable
+public contract for these routes; the paths below are seeded from the archived
+``dionysio/spendee`` wrapper and are expected to drift.
+
+Two consequences shaped this design:
+
+* every path lives in :data:`ENDPOINTS` — one dict to patch when a route moves;
+* every request/response body key is written once, here, so a rename upstream is
+  a one-line change rather than a refactor.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import date
+from typing import Any
+
+import httpx
+
+from ..config import (
+    CAP_BUDGETS_DELETE,
+    CAP_BUDGETS_READ,
+    CAP_BUDGETS_WRITE,
+    CAP_CATEGORIES_READ,
+    CAP_TRANSACTIONS_DELETE,
+    CAP_TRANSACTIONS_READ,
+    CAP_TRANSACTIONS_WRITE,
+    CAP_WALLETS_READ,
+    Settings,
+)
+from ..logging_config import get_logger
+from ..utils.dates import to_api_date
+from .base import BaseAsyncHTTPClient, HTTPResult
+
+logger = get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    """One upstream route.
+
+    ``method`` defaults to POST: the observed routes are RPC-style verbs
+    (``wallet-create-transaction``) rather than REST resources. If a deployment
+    answers 405, flipping the method here is the whole fix.
+    """
+
+    path: str
+    capability: str
+    method: str = "POST"
+    mutating: bool = False
+    destructive: bool = False
+
+
+#: THE endpoint registry. Patch here — nowhere else — when Spendee moves a route.
+ENDPOINTS: dict[str, Endpoint] = {
+    "wallet_list": Endpoint("v1/wallet-get-all", CAP_WALLETS_READ),
+    "wallet_get": Endpoint("v1/wallet-get", CAP_WALLETS_READ),
+    "wallet_categories": Endpoint("v1.4/wallet-get-categories", CAP_CATEGORIES_READ),
+    "transactions_list": Endpoint("v1.8/wallet-get-transactions", CAP_TRANSACTIONS_READ),
+    "transaction_get": Endpoint("v1.6/wallet-get-transaction", CAP_TRANSACTIONS_READ),
+    "transaction_create": Endpoint(
+        "v1.5/wallet-create-transaction", CAP_TRANSACTIONS_WRITE, mutating=True
+    ),
+    "transaction_update": Endpoint(
+        "v1.5/wallet-update-transaction", CAP_TRANSACTIONS_WRITE, mutating=True
+    ),
+    "transaction_delete": Endpoint(
+        "v1.5/wallet-delete-transaction",
+        CAP_TRANSACTIONS_DELETE,
+        mutating=True,
+        destructive=True,
+    ),
+    "budgets_list": Endpoint("v1.7/get-budgets", CAP_BUDGETS_READ),
+    "budget_create": Endpoint("v1.7/create-budget", CAP_BUDGETS_WRITE, mutating=True),
+    "budget_update": Endpoint("v1.7/edit-budget", CAP_BUDGETS_WRITE, mutating=True),
+    "budget_delete": Endpoint(
+        "v1.7/delete-budget", CAP_BUDGETS_DELETE, mutating=True, destructive=True
+    ),
+}
+
+# --- Request body field names (upstream spelling, all unverified) -----------
+F_WALLET_ID = "walletId"
+F_WALLET_IDS = "walletIds"
+F_TRANSACTION_ID = "transactionId"
+F_CATEGORY_ID = "categoryId"
+F_CATEGORY_IDS = "categoryIds"
+F_BUDGET_ID = "budgetId"
+F_START_DATE = "startDate"
+F_END_DATE = "endDate"
+F_LIMIT = "limit"
+F_OFFSET = "offset"
+F_AMOUNT = "amount"
+F_CURRENCY = "currency"
+F_NOTE = "note"
+F_MADE_AT = "madeAt"
+F_NAME = "name"
+F_PERIOD = "period"
+
+
+class SpendeeClient(BaseAsyncHTTPClient):
+    """Thin, endpoint-aware wrapper over :class:`BaseAsyncHTTPClient`.
+
+    Returns raw decoded payloads. Interpretation is the services layer's job —
+    keeping this class free of domain logic is what makes the transport
+    replaceable when the upstream contract changes.
+    """
+
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        super().__init__(
+            base_url=settings.base_url,
+            timeout=settings.timeout_seconds,
+            retry_attempts=settings.retry_attempts,
+            retry_backoff=settings.retry_backoff_seconds,
+            default_headers={
+                "User-Agent": settings.user_agent,
+                **settings.auth_headers(),
+            },
+            transport=transport,
+        )
+        self.settings = settings
+
+    # -- generic ------------------------------------------------------------
+    async def call(
+        self,
+        key: str,
+        *,
+        params: Mapping[str, Any] | None = None,
+        json: Any | None = None,
+        raise_for_status: bool = True,
+    ) -> HTTPResult:
+        """Invoke a registered endpoint by key."""
+        endpoint = ENDPOINTS[key]
+        return await self.request(
+            endpoint.method,
+            endpoint.path,
+            params=params,
+            json=json,
+            raise_for_status=raise_for_status,
+        )
+
+    async def payload(self, key: str, **kwargs: Any) -> Any:
+        result = await self.call(key, **kwargs)
+        return result.payload
+
+    # -- wallets ------------------------------------------------------------
+    async def list_wallets(self) -> Any:
+        return await self.payload("wallet_list", json={})
+
+    async def get_wallet(self, wallet_id: str) -> Any:
+        return await self.payload("wallet_get", json={F_WALLET_ID: wallet_id})
+
+    # -- categories ---------------------------------------------------------
+    async def list_categories(self, wallet_id: str | None = None) -> Any:
+        body: dict[str, Any] = {}
+        if wallet_id:
+            body[F_WALLET_ID] = wallet_id
+        return await self.payload("wallet_categories", json=body)
+
+    # -- transactions -------------------------------------------------------
+    async def list_transactions(
+        self,
+        *,
+        wallet_id: str,
+        from_date: date | None = None,
+        to_date: date | None = None,
+        category_id: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Any:
+        body: dict[str, Any] = {
+            F_WALLET_ID: wallet_id,
+            F_LIMIT: limit,
+            F_OFFSET: offset,
+        }
+        if from_date:
+            body[F_START_DATE] = to_api_date(from_date)
+        if to_date:
+            body[F_END_DATE] = to_api_date(to_date)
+        if category_id:
+            body[F_CATEGORY_ID] = category_id
+        return await self.payload("transactions_list", json=body)
+
+    async def get_transaction(self, transaction_id: str, wallet_id: str | None = None) -> Any:
+        body: dict[str, Any] = {F_TRANSACTION_ID: transaction_id}
+        if wallet_id:
+            body[F_WALLET_ID] = wallet_id
+        return await self.payload("transaction_get", json=body)
+
+    async def create_transaction(
+        self,
+        *,
+        wallet_id: str,
+        amount: float | str,
+        made_at: str,
+        currency: str | None = None,
+        category_id: str | None = None,
+        note: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {
+            F_WALLET_ID: wallet_id,
+            F_AMOUNT: amount,
+            F_MADE_AT: made_at,
+        }
+        if currency:
+            body[F_CURRENCY] = currency
+        if category_id:
+            body[F_CATEGORY_ID] = category_id
+        if note is not None:
+            body[F_NOTE] = note
+        return await self.payload("transaction_create", json=body)
+
+    async def update_transaction(
+        self,
+        *,
+        transaction_id: str,
+        wallet_id: str,
+        amount: float | str | None = None,
+        made_at: str | None = None,
+        category_id: str | None = None,
+        note: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {
+            F_TRANSACTION_ID: transaction_id,
+            F_WALLET_ID: wallet_id,
+        }
+        if amount is not None:
+            body[F_AMOUNT] = amount
+        if made_at is not None:
+            body[F_MADE_AT] = made_at
+        if category_id is not None:
+            body[F_CATEGORY_ID] = category_id
+        if note is not None:
+            body[F_NOTE] = note
+        return await self.payload("transaction_update", json=body)
+
+    async def delete_transaction(self, *, transaction_id: str, wallet_id: str) -> Any:
+        return await self.payload(
+            "transaction_delete",
+            json={F_TRANSACTION_ID: transaction_id, F_WALLET_ID: wallet_id},
+        )
+
+    # -- budgets ------------------------------------------------------------
+    async def list_budgets(self) -> Any:
+        return await self.payload("budgets_list", json={})
+
+    async def create_budget(
+        self,
+        *,
+        name: str,
+        amount: float | str,
+        period: str,
+        currency: str | None = None,
+        wallet_ids: list[str] | None = None,
+        category_ids: list[str] | None = None,
+        starts_at: str | None = None,
+        ends_at: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {F_NAME: name, F_AMOUNT: amount, F_PERIOD: period}
+        if currency:
+            body[F_CURRENCY] = currency
+        if wallet_ids:
+            body[F_WALLET_IDS] = wallet_ids
+        if category_ids:
+            body[F_CATEGORY_IDS] = category_ids
+        if starts_at:
+            body[F_START_DATE] = starts_at
+        if ends_at:
+            body[F_END_DATE] = ends_at
+        return await self.payload("budget_create", json=body)
+
+    async def update_budget(
+        self,
+        *,
+        budget_id: str,
+        name: str | None = None,
+        amount: float | str | None = None,
+        period: str | None = None,
+        wallet_ids: list[str] | None = None,
+        category_ids: list[str] | None = None,
+        starts_at: str | None = None,
+        ends_at: str | None = None,
+    ) -> Any:
+        body: dict[str, Any] = {F_BUDGET_ID: budget_id}
+        if name is not None:
+            body[F_NAME] = name
+        if amount is not None:
+            body[F_AMOUNT] = amount
+        if period is not None:
+            body[F_PERIOD] = period
+        if wallet_ids is not None:
+            body[F_WALLET_IDS] = wallet_ids
+        if category_ids is not None:
+            body[F_CATEGORY_IDS] = category_ids
+        if starts_at is not None:
+            body[F_START_DATE] = starts_at
+        if ends_at is not None:
+            body[F_END_DATE] = ends_at
+        return await self.payload("budget_update", json=body)
+
+    async def delete_budget(self, budget_id: str) -> Any:
+        return await self.payload("budget_delete", json={F_BUDGET_ID: budget_id})
+
+    # -- diagnostics --------------------------------------------------------
+    async def probe(self, key: str) -> dict[str, Any]:
+        """Call a read endpoint without raising, to observe whether it responds.
+
+        Used by ``spendee_health_check`` / ``spendee_discover_capabilities``: a
+        401 means "reachable but unauthenticated", a 404 means "path is stale".
+        """
+        endpoint = ENDPOINTS[key]
+        try:
+            result = await self.call(key, json={}, raise_for_status=False)
+        except Exception as exc:  # noqa: BLE001 - diagnostics must never raise
+            return {
+                "endpoint": key,
+                "path": endpoint.path,
+                "reachable": False,
+                "error": type(exc).__name__,
+            }
+        return {
+            "endpoint": key,
+            "path": endpoint.path,
+            "reachable": True,
+            "status_code": result.status_code,
+            "authenticated": result.status_code not in (401, 403),
+            "elapsed_ms": round(result.elapsed_ms, 2),
+        }
+
+
+def endpoint_registry() -> dict[str, dict[str, Any]]:
+    """Serialisable view of :data:`ENDPOINTS` for diagnostics tools."""
+    return {
+        key: {
+            "path": endpoint.path,
+            "method": endpoint.method,
+            "capability": endpoint.capability,
+            "mutating": endpoint.mutating,
+            "destructive": endpoint.destructive,
+        }
+        for key, endpoint in ENDPOINTS.items()
+    }
+
+
+__all__ = ["SpendeeClient", "Endpoint", "ENDPOINTS", "endpoint_registry"]

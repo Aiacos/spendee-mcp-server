@@ -1,0 +1,26 @@
+{
+  "result": [
+    {
+      "id": "w_cash",
+      "name": "Cash",
+      "currency": "EUR",
+      "balance": 1250.75,
+      "startingBalance": 1000,
+      "type": "manual",
+      "isShared": false,
+      "createdAt": "2025-01-15T09:30:00.000Z"
+    },
+    {
+      "walletId": "w_bank",
+      "title": "Main Account",
+      "currencyCode": "EUR",
+      "currentBalance": "8420.10",
+      "isBank": true,
+      "createdAt": 1736938200
+    },
+    {
+      "name": "Broken record with no id",
+      "currency": "USD"
+    }
+  ]
+}

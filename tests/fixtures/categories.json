@@ -1,0 +1,21 @@
+{
+  "data": [
+    {
+      "id": "c_groceries",
+      "name": "Groceries",
+      "type": "expense",
+      "color": "#22aa55",
+      "isDefault": true
+    },
+    {
+      "categoryId": "c_salary",
+      "title": "Salary",
+      "isIncome": true,
+      "image": "salary.png"
+    },
+    {
+      "id": "c_misc",
+      "name": "Uncategorised"
+    }
+  ]
+}

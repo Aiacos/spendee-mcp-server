@@ -1,0 +1,46 @@
+services:
+  # Default: stdio transport. An MCP client attaches to the container's stdio,
+  # so no port is published and nothing is reachable from the network.
+  spendee-mcp:
+    build: .
+    image: spendee-mcp-server:local
+    container_name: spendee-mcp
+    env_file:
+      - .env
+    restart: unless-stopped
+    stdin_open: true
+    tty: false
+    # Hardening: this process only needs outbound HTTPS.
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp
+
+  # Optional HTTP transport, for MCP clients that cannot spawn a process.
+  # Start with:  docker compose --profile http up spendee-mcp-http
+  spendee-mcp-http:
+    profiles: ["http"]
+    build: .
+    image: spendee-mcp-server:local
+    container_name: spendee-mcp-http
+    env_file:
+      - .env
+    environment:
+      MCP_TRANSPORT: http
+      MCP_HTTP_HOST: 0.0.0.0
+      MCP_HTTP_PORT: "8000"
+    # Bound to loopback on purpose: this server holds a financial API token and
+    # has no authentication of its own. Do not expose it on 0.0.0.0.
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp

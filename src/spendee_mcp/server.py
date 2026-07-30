@@ -1,0 +1,137 @@
+"""MCP server assembly and entrypoint.
+
+The protocol layer lives here and nowhere else: swapping FastMCP for another MCP
+SDK, or stdio for HTTP, should not require touching clients, services or models.
+"""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+
+import httpx
+from fastmcp import FastMCP
+
+from .clients.spendee_client import SpendeeClient
+from .config import Settings, get_settings
+from .logging_config import configure_logging, get_logger
+from .tools import ToolContext
+from .tools.budget_tools import register_budget_tools
+from .tools.category_tools import register_category_tools
+from .tools.diagnostic_tools import register_diagnostic_tools
+from .tools.transaction_tools import register_transaction_tools
+from .tools.wallet_tools import register_wallet_tools
+
+logger = get_logger(__name__)
+
+SERVER_NAME = "spendee-mcp-server"
+
+INSTRUCTIONS = """\
+Unofficial MCP server for Spendee (personal finance: wallets, categories,
+transactions, budgets).
+
+Start from spendee_list_wallets: nearly every other tool needs a wallet id.
+Amounts follow Spendee's sign convention — negative is an expense.
+
+This server talks to a real financial account. Write and delete tools are
+disabled by default; when enabled, confirm wallet, amount and date with the user
+before calling them, and never delete without explicit confirmation.
+
+If a tool fails, call spendee_health_check: it distinguishes a missing token from
+an unreachable API from a stale endpoint path.
+"""
+
+
+@dataclass
+class ServerBundle:
+    """Everything the entrypoint (or a test) needs to drive the server."""
+
+    mcp: FastMCP
+    context: ToolContext
+    settings: Settings
+    tools: list[str] = field(default_factory=list)
+
+
+def build_server(
+    settings: Settings | None = None,
+    *,
+    http_transport: httpx.AsyncBaseTransport | None = None,
+) -> ServerBundle:
+    """Wire configuration, client, services and tools into an MCP server.
+
+    Args:
+        settings: configuration override; defaults to the environment.
+        http_transport: injectable ``httpx`` transport, used by tests.
+    """
+    settings = settings or get_settings()
+    client = SpendeeClient(settings, transport=http_transport)
+    context = ToolContext(settings=settings, client=client)
+
+    mcp = FastMCP(name=SERVER_NAME, instructions=INSTRUCTIONS)
+
+    tools: list[str] = []
+    tools += register_wallet_tools(mcp, context)
+    tools += register_category_tools(mcp, context)
+    tools += register_transaction_tools(mcp, context)
+    tools += register_budget_tools(mcp, context)
+    # Diagnostics register last so they can report the full tool list.
+    tools += register_diagnostic_tools(mcp, context, lambda: sorted(tools))
+
+    return ServerBundle(mcp=mcp, context=context, settings=settings, tools=tools)
+
+
+def _run(bundle: ServerBundle) -> None:
+    """Start the configured transport, tolerating FastMCP transport renames."""
+    settings = bundle.settings
+    if settings.transport == "stdio":
+        bundle.mcp.run(transport="stdio")
+        return
+
+    kwargs = {"host": settings.http_host, "port": settings.http_port}
+    transport_names = ("http", "streamable-http") if settings.transport == "http" else ("sse",)
+    last_error: Exception | None = None
+    for name in transport_names:
+        try:
+            bundle.mcp.run(transport=name, **kwargs)  # type: ignore[arg-type]
+            return
+        except (ValueError, TypeError) as exc:  # unsupported alias in this FastMCP version
+            last_error = exc
+            logger.warning("transport_alias_rejected", transport=name, reason=str(exc))
+    raise RuntimeError(f"Could not start MCP transport {settings.transport!r}: {last_error}")
+
+
+def main() -> None:
+    """Console entrypoint: ``python -m spendee_mcp.server``."""
+    try:
+        settings = get_settings()
+    except Exception as exc:  # configuration errors must be readable, not a traceback
+        configure_logging()
+        logger.error("invalid_configuration", reason=str(exc))
+        print(f"Invalid configuration: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+    configure_logging(level=settings.log_level, log_format=settings.log_format)
+    bundle = build_server(settings)
+
+    logger.info(
+        "server_started",
+        server=SERVER_NAME,
+        transport=settings.transport,
+        write_tools=settings.enable_write_tools,
+        delete_tools=settings.enable_delete_tools,
+        budget_tools=settings.enable_budget_tools,
+        token_configured=settings.has_token,
+        base_url=settings.base_url,
+        tools=sorted(bundle.tools),
+    )
+    if not settings.has_token:
+        logger.warning(
+            "token_missing",
+            hint="Set SPENDEE_TOKEN; only diagnostic tools will work without it.",
+        )
+
+    _run(bundle)
+
+
+if __name__ == "__main__":
+    main()
