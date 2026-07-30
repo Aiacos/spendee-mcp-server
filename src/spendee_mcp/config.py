@@ -110,6 +110,21 @@ class Settings(BaseSettings):
     # metadata. Must be exact: 127.0.0.1 or an internal Docker hostname here
     # will make the flow fail for every external client.
     public_url: str | None = Field(default=None, alias="SPENDEE_MCP_PUBLIC_URL")
+    # Optional pre-registered ("static") client credentials. Dynamic client
+    # registration (RFC 7591) is the normal path and stays enabled, but some
+    # clients fail at that step and instead offer fields to paste a client
+    # id/secret in by hand — Claude.ai says so explicitly in its own error.
+    # Setting these registers exactly one client at startup so that path works.
+    oauth_client_id: str | None = Field(default=None, alias="SPENDEE_MCP_OAUTH_CLIENT_ID")
+    oauth_client_secret: SecretStr | None = Field(
+        default=None, alias="SPENDEE_MCP_OAUTH_CLIENT_SECRET"
+    )
+    # Redirect URIs the static client is allowed to come back to. Defaults cover
+    # Claude's web and desktop callbacks; override for any other client.
+    oauth_redirect_uris: str = Field(
+        default="https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback",
+        alias="SPENDEE_MCP_OAUTH_REDIRECT_URIS",
+    )
 
     # --- Observability ------------------------------------------------------
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
@@ -232,6 +247,18 @@ class Settings(BaseSettings):
     @property
     def oauth_password_value(self) -> str | None:
         return _secret_str(self.oauth_password)
+
+    @property
+    def oauth_client_secret_value(self) -> str | None:
+        return _secret_str(self.oauth_client_secret)
+
+    @property
+    def has_static_oauth_client(self) -> bool:
+        return bool((self.oauth_client_id or "").strip() and self.oauth_client_secret_value)
+
+    @property
+    def oauth_redirect_uri_list(self) -> list[str]:
+        return [uri.strip() for uri in self.oauth_redirect_uris.split(",") if uri.strip()]
 
     def capabilities(self) -> list[str]:
         """Capabilities currently enabled by configuration (flags only, no probing)."""

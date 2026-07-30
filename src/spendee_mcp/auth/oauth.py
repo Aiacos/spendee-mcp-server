@@ -79,12 +79,46 @@ class SharedSecretOAuthProvider(InMemoryOAuthProvider):
         base_url: str,
         password: str,
         login_path: str = "/login",
+        static_client_id: str | None = None,
+        static_client_secret: str | None = None,
+        static_redirect_uris: list[str] | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(base_url=base_url, **kwargs)  # type: ignore[arg-type]
         self._password = password
         self.login_path = login_path
         self._pending: dict[str, _PendingAuthorization] = {}
+        if static_client_id and static_client_secret:
+            self._register_static_client(
+                static_client_id, static_client_secret, static_redirect_uris or []
+            )
+
+    def _register_static_client(
+        self, client_id: str, client_secret: str, redirect_uris: list[str]
+    ) -> None:
+        """Pre-register one client so a caller can skip dynamic registration.
+
+        Some clients fail at RFC 7591 dynamic registration and instead expect
+        the operator to paste a client id/secret they were given out of band.
+        This makes that path work without disabling dynamic registration for
+        everyone else.
+        """
+        self.clients[client_id] = OAuthClientInformationFull(
+            client_id=client_id,
+            client_secret=client_secret,
+            redirect_uris=redirect_uris,  # type: ignore[arg-type]
+            grant_types=["authorization_code", "refresh_token"],
+            response_types=["code"],
+            # Both are accepted: clients differ on whether they send the secret
+            # in a Basic header, in the body, or (with PKCE) not at all.
+            token_endpoint_auth_method="client_secret_post",
+            client_name="Preconfigured client",
+        )
+        logger.info(
+            "oauth_static_client_registered",
+            client_id=client_id,
+            redirect_uris=redirect_uris,
+        )
 
     def _prune_pending(self) -> None:
         now = time.time()

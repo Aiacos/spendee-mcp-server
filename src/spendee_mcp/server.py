@@ -65,6 +65,9 @@ def build_oauth_provider(settings: Settings) -> SharedSecretOAuthProvider | None
     return SharedSecretOAuthProvider(
         base_url=settings.public_url,  # type: ignore[arg-type]
         password=settings.oauth_password_value,  # type: ignore[arg-type]
+        static_client_id=settings.oauth_client_id,
+        static_client_secret=settings.oauth_client_secret_value,
+        static_redirect_uris=settings.oauth_redirect_uri_list,
         client_registration_options=ClientRegistrationOptions(enabled=True),
         revocation_options=RevocationOptions(enabled=True),
     )

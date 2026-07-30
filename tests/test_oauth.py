@@ -285,6 +285,110 @@ async def test_a_pending_authorization_cannot_be_replayed():
         assert second.status_code == 400
 
 
+STATIC_ID = "spendee-mcp-client"
+STATIC_SECRET = "static-client-secret-value"
+
+
+def static_settings(**overrides):
+    return oauth_settings(
+        SPENDEE_MCP_OAUTH_CLIENT_ID=STATIC_ID,
+        SPENDEE_MCP_OAUTH_CLIENT_SECRET=STATIC_SECRET,
+        **overrides,
+    )
+
+
+def test_static_client_is_optional():
+    """Not configuring one must leave dynamic registration as the only path."""
+    provider = build_oauth_provider(oauth_settings())
+    assert provider is not None
+    assert provider.clients == {}
+
+
+def test_static_client_is_registered_at_startup():
+    provider = build_oauth_provider(static_settings())
+    assert provider is not None
+    client = provider.clients[STATIC_ID]
+    assert client.client_secret == STATIC_SECRET
+    assert str(REDIRECT_URI) in [str(u) for u in client.redirect_uris]
+
+
+async def test_static_client_completes_the_flow_without_registering():
+    """The whole point: a client that never calls /register can still connect."""
+    async with app_client(static_settings()) as client:
+        verifier, challenge = pkce_pair()
+        r = await client.get(
+            "/authorize",
+            params={
+                "client_id": STATIC_ID,
+                "redirect_uri": REDIRECT_URI,
+                "response_type": "code",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "xyz",
+            },
+        )
+        assert r.status_code in (302, 307)
+        pending = r.headers["location"].split("pending=")[1]
+
+        r = await client.post("/login", data={"pending": pending, "password": PASSWORD})
+        assert r.status_code == 302
+        code = httpx.URL(r.headers["location"]).params["code"]
+
+        r = await client.post(
+            "/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": REDIRECT_URI,
+                "client_id": STATIC_ID,
+                "client_secret": STATIC_SECRET,
+                "code_verifier": verifier,
+            },
+        )
+        assert r.status_code == 200, r.text
+        access_token = r.json()["access_token"]
+
+        r = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "x", "version": "1"},
+                },
+            },
+            headers={
+                "Accept": "application/json, text/event-stream",
+                "Authorization": f"Bearer {access_token}",
+            },
+        )
+        assert r.status_code == 200
+
+
+async def test_static_client_still_needs_the_password():
+    """A leaked client id/secret alone must not be enough to get a token."""
+    async with app_client(static_settings()) as client:
+        _, challenge = pkce_pair()
+        r = await client.get(
+            "/authorize",
+            params={
+                "client_id": STATIC_ID,
+                "redirect_uri": REDIRECT_URI,
+                "response_type": "code",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "state": "xyz",
+            },
+        )
+        pending = r.headers["location"].split("pending=")[1]
+        r = await client.post("/login", data={"pending": pending, "password": "wrong"})
+        assert r.status_code == 401
+        assert "location" not in r.headers
+
+
 async def test_an_unregistered_client_is_rejected_at_authorize():
     async with app_client(oauth_settings()) as client:
         _, challenge = pkce_pair()
