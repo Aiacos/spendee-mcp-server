@@ -2,6 +2,12 @@
 .env.*
 !.env.example
 
+# The CasaOS compose actually deployed on this host: docker-compose.casaos.yml
+# with the real secrets filled in, because CasaOS reads no .env beside it. It
+# needs its own directory because CasaOS looks for `docker-compose.yml` in the
+# project's working dir, and this one's root holds the stdio dev compose.
+casaos/
+
 __pycache__/
 *.py[cod]
 *.egg-info/

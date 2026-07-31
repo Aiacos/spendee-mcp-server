@@ -11,6 +11,13 @@
 #   * a real TCP healthcheck instead of the image's import-only default, so the
 #     CasaOS dashboard reports the actual state of the listener.
 #
+# Deploying it by hand rather than through the CasaOS installer: CasaOS looks for
+# `docker-compose.yml` in the compose project's working directory, not at the
+# path passed to `-f`. Copy this file to a directory of its own, named exactly
+# `docker-compose.yml`, and bring it up from there — leave it next to the stdio
+# docker-compose.yml and CasaOS reads that one instead, finds no x-casaos, and
+# writes the app off as "not a CasaOS compose app".
+#
 # ⚠️ SECURITY: this publishes port 8000 on every interface, because CasaOS links
 # to apps by LAN address. The server has no authentication of its own and holds a
 # Spendee token, so anyone who can reach the port can read (and, with the write
@@ -67,14 +74,26 @@ services:
       SPENDEE_MCP_ENABLE_OAUTH: "false"
       SPENDEE_MCP_OAUTH_PASSWORD: ""
       SPENDEE_MCP_PUBLIC_URL: ""
+      # OAuth state (registered clients, tokens) lives in memory, so every
+      # restart — a CasaOS update, a host reboot, `restart: unless-stopped`
+      # doing its job — forgets clients that registered dynamically. Setting a
+      # static client id/secret here is what makes a connector survive that.
+      SPENDEE_MCP_OAUTH_CLIENT_ID: ""
+      SPENDEE_MCP_OAUTH_CLIENT_SECRET: ""
+      # Pre-filled with the shipped default. Blanking it leaves the static
+      # client with no allowed callback, which breaks the flow — edit, don't clear.
+      SPENDEE_MCP_OAUTH_REDIRECT_URIS: "https://claude.ai/api/mcp/auth_callback,https://claude.com/api/mcp/auth_callback"
       # --- observability ----------------------------------------------------
       LOG_LEVEL: INFO
       LOG_FORMAT: json
 
-    # Host port is overridable because 8000 is a crowded default on home servers;
-    # CasaOS also lets you remap it from its UI. Keep x-casaos.port_map in sync.
+    # 8770 rather than 8000, which is a crowded default on home servers. Written
+    # literally on purpose: CasaOS installs with no .env beside the compose file
+    # and its port editor writes plain values back, so a ${VAR} here would be
+    # indirection nothing can set. Remap from the CasaOS UI and keep
+    # x-casaos.port_map in sync.
     ports:
-      - "${SPENDEE_MCP_PORT:-8770}:8000"
+      - "8770:8000"
 
     # The process needs nothing but outbound HTTPS.
     read_only: true
@@ -154,8 +173,24 @@ services:
             it_it: "Obbligatorio con OAuth attivo. La password che TU digiti nella pagina di login di questo server al primo collegamento di un client — non è la password Spendee. Almeno 12 caratteri."
         - container: SPENDEE_MCP_PUBLIC_URL
           description:
-            en_us: "Required when OAuth is enabled. The EXACT https:// URL clients reach this server at (reverse proxy or Tailscale Funnel/Serve). Wrong value breaks the OAuth flow entirely."
-            it_it: "Obbligatorio con OAuth attivo. L'URL https:// ESATTO con cui i client raggiungono questo server (reverse proxy o Tailscale Funnel/Serve). Un valore sbagliato rompe il flusso OAuth."
+            en_us: "Required when OAuth is enabled. The EXACT https:// URL clients reach this server at, on port 443 — a reverse-proxy hostname. A LAN address, a tailnet-only name, or any other port fails: the client calls in over the public internet. Wrong value breaks the OAuth flow entirely."
+            it_it: "Obbligatorio con OAuth attivo. L'URL https:// ESATTO con cui i client raggiungono questo server, sulla porta 443 — un hostname dietro reverse proxy. Un indirizzo LAN, un nome solo-tailnet o un'altra porta non funzionano: il client arriva dalla rete pubblica. Un valore sbagliato rompe il flusso OAuth."
+        - container: SPENDEE_MCP_OAUTH_CLIENT_ID
+          description:
+            en_us: "Optional, with the secret below. Registers one fixed client at startup. Two reasons to set it: clients that fail dynamic registration let you paste an id/secret by hand, and OAuth state is in-memory — after any restart only a static client still works."
+            it_it: "Opzionale, insieme al secret qui sotto. Registra un client fisso all'avvio. Due motivi per impostarlo: i client che falliscono la registrazione dinamica permettono di incollare id/secret a mano, e lo stato OAuth è in memoria — dopo ogni riavvio solo un client statico continua a funzionare."
+        - container: SPENDEE_MCP_OAUTH_CLIENT_SECRET
+          description:
+            en_us: "The secret for the static client. Generate a long random string; it is a credential."
+            it_it: "Il secret del client statico. Genera una stringa lunga e casuale; è una credenziale."
+        - container: SPENDEE_MCP_OAUTH_REDIRECT_URIS
+          description:
+            en_us: "Comma-separated callbacks the static client may return to. The default covers Claude web and desktop — replace it for another client, but do not leave it empty."
+            it_it: "Callback consentiti al client statico, separati da virgola. Il default copre Claude web e desktop — sostituiscilo per un altro client, ma non lasciarlo vuoto."
+        - container: SPENDEE_PLATFORM
+          description:
+            en_us: "Client platform from the captured session — WEB for a browser session. Sent as the Spendee-Platform header; leave empty if you did not capture one."
+            it_it: "Piattaforma client dalla sessione catturata — WEB per una sessione browser. Inviata come header Spendee-Platform; lascia vuoto se non l'hai catturata."
         - container: LOG_LEVEL
           description:
             en_us: "DEBUG, INFO, WARNING or ERROR."
@@ -213,6 +248,7 @@ x-casaos:
         so keep it on a trusted network.
       it_it: >-
         Prima costruisci l'immagine su questo host: docker build -t spendee-mcp-server:local .
-        Poi imposta SPENDEE_TOKEN. L'endpoint /mcp parla MCP, non HTML: aprirlo nel browser
-        non mostrerà nulla di utile. Non ha autenticazione propria, quindi tienilo su una rete
-        fidata.
+        Poi imposta le credenziali: SPENDEE_REFRESH_TOKEN (da scripts/capture_token.py — funziona
+        anche per account Google/Apple/Facebook), oppure SPENDEE_TOKEN. L'endpoint /mcp parla MCP,
+        non HTML: aprirlo nel browser non mostrerà nulla di utile. Non ha autenticazione propria,
+        quindi tienilo su una rete fidata.

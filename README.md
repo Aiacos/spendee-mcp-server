@@ -282,6 +282,22 @@ or install from the CLI:
 casaos-cli app-management install -f docker-compose.casaos.yml
 ```
 
+Both paths store the compose under `/var/lib/casaos/apps/<appid>/` and let you edit every value from
+the CasaOS UI. To keep the file in this checkout instead — handy when the values are version-tracked
+elsewhere, and it is how this deployment runs — fill the credentials in and start it yourself, but
+put it **in a directory of its own, named `docker-compose.yml`**:
+
+```bash
+mkdir -p casaos && cp docker-compose.casaos.yml casaos/docker-compose.yml
+# fill in SPENDEE_REFRESH_TOKEN etc., then:
+docker compose -f casaos/docker-compose.yml up -d
+```
+
+CasaOS resolves an app's metadata from `docker-compose.yml` in the compose project's *working
+directory*, not from the path given to `-f`. Run it from this repo's root and CasaOS reads the stdio
+`docker-compose.yml` sitting there, finds no `x-casaos`, and lists the app as *not a CasaOS compose
+app* — no tile, no icon, no managed start/stop.
+
 The app appears as **Spendee MCP** with the Spendee icon. Set `SPENDEE_REFRESH_TOKEN` (from
 `scripts/capture_token.py`) or `SPENDEE_TOKEN`. The host port defaults to **8770** (`SPENDEE_MCP_PORT`
 overrides it — 8000 is a crowded default on home servers). The MCP endpoint is
