@@ -47,6 +47,11 @@ services:
       # Without a client-identity header the live API answers "api.unauthorized"
       # to everything, before it even looks at the token. The web client sends
       # Device-Uuid; Api-Uuid belongs to the mobile apps. Copy from a real session.
+      # Where the server keeps what must outlive a restart: the rotated Firebase
+      # refresh token and the OAuth authorization below. Without it (and the
+      # volume at the bottom) every restart re-reads the captured refresh token
+      # and sends the connector back to the login page.
+      SPENDEE_STATE_DIR: /state
       SPENDEE_API_UUID: ""
       SPENDEE_DEVICE_UUID: ""
       SPENDEE_PLATFORM: ""
@@ -74,10 +79,10 @@ services:
       SPENDEE_MCP_ENABLE_OAUTH: "false"
       SPENDEE_MCP_OAUTH_PASSWORD: ""
       SPENDEE_MCP_PUBLIC_URL: ""
-      # OAuth state (registered clients, tokens) lives in memory, so every
-      # restart — a CasaOS update, a host reboot, `restart: unless-stopped`
-      # doing its job — forgets clients that registered dynamically. Setting a
-      # static client id/secret here is what makes a connector survive that.
+      # A fixed client id/secret for clients that fail dynamic registration and
+      # instead ask you to paste them in by hand. It is also the belt-and-braces
+      # half of surviving a restart: SPENDEE_STATE_DIR restores dynamically
+      # registered clients, a static one never needed restoring.
       SPENDEE_MCP_OAUTH_CLIENT_ID: ""
       SPENDEE_MCP_OAUTH_CLIENT_SECRET: ""
       # Pre-filled with the shipped default. Blanking it leaves the static
@@ -103,6 +108,13 @@ services:
       - ALL
     tmpfs:
       - /tmp
+
+    # Auth state (see SPENDEE_STATE_DIR). A *named* volume on purpose: it
+    # inherits the image's appuser ownership, while a host bind mount would come
+    # up root-owned and the unprivileged process could not write to it. It holds
+    # a refresh token and OAuth tokens — as sensitive as the env block above.
+    volumes:
+      - spendee-state:/state
 
     healthcheck:
       test:
@@ -177,8 +189,8 @@ services:
             it_it: "Obbligatorio con OAuth attivo. L'URL https:// ESATTO con cui i client raggiungono questo server, sulla porta 443 — un hostname dietro reverse proxy. Un indirizzo LAN, un nome solo-tailnet o un'altra porta non funzionano: il client arriva dalla rete pubblica. Un valore sbagliato rompe il flusso OAuth."
         - container: SPENDEE_MCP_OAUTH_CLIENT_ID
           description:
-            en_us: "Optional, with the secret below. Registers one fixed client at startup. Two reasons to set it: clients that fail dynamic registration let you paste an id/secret by hand, and OAuth state is in-memory — after any restart only a static client still works."
-            it_it: "Opzionale, insieme al secret qui sotto. Registra un client fisso all'avvio. Due motivi per impostarlo: i client che falliscono la registrazione dinamica permettono di incollare id/secret a mano, e lo stato OAuth è in memoria — dopo ogni riavvio solo un client statico continua a funzionare."
+            en_us: "Optional, with the secret below. Registers one fixed client at startup, for clients that fail dynamic registration and instead let you paste an id/secret by hand. Restarts are covered by SPENDEE_STATE_DIR, which restores dynamically registered clients too."
+            it_it: "Opzionale, insieme al secret qui sotto. Registra un client fisso all'avvio, per i client che falliscono la registrazione dinamica e permettono di incollare id/secret a mano. I riavvii sono già coperti da SPENDEE_STATE_DIR, che ripristina anche i client registrati dinamicamente."
         - container: SPENDEE_MCP_OAUTH_CLIENT_SECRET
           description:
             en_us: "The secret for the static client. Generate a long random string; it is a credential."
@@ -191,6 +203,10 @@ services:
           description:
             en_us: "Client platform from the captured session — WEB for a browser session. Sent as the Spendee-Platform header; leave empty if you did not capture one."
             it_it: "Piattaforma client dalla sessione catturata — WEB per una sessione browser. Inviata come header Spendee-Platform; lascia vuoto se non l'hai catturata."
+        - container: SPENDEE_STATE_DIR
+          description:
+            en_us: "Where authentication that must survive a restart is stored, on the volume mounted at /state: the rotated Firebase refresh token and the OAuth authorization. Empty means in-memory — then every restart asks the connector to log in again."
+            it_it: "Dove viene salvata l'autenticazione che deve sopravvivere ai riavvii, sul volume montato in /state: il refresh token Firebase ruotato e l'autorizzazione OAuth. Vuoto significa solo in memoria — allora ogni riavvio richiede un nuovo login del connettore."
         - container: LOG_LEVEL
           description:
             en_us: "DEBUG, INFO, WARNING or ERROR."
@@ -252,3 +268,8 @@ x-casaos:
         anche per account Google/Apple/Facebook), oppure SPENDEE_TOKEN. L'endpoint /mcp parla MCP,
         non HTML: aprirlo nel browser non mostrerà nulla di utile. Non ha autenticazione propria,
         quindi tienilo su una rete fidata.
+
+# Named so it survives `docker compose down` and app updates; deleting it forces
+# a full re-authentication (new refresh token, new OAuth login).
+volumes:
+  spendee-state:

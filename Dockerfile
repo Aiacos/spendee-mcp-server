@@ -20,6 +20,12 @@ WORKDIR /app
 # Unprivileged user; the container never needs root at runtime.
 RUN useradd --create-home --shell /usr/sbin/nologin appuser
 
+# The one writable path in an otherwise read-only container: persistent auth
+# state (SPENDEE_STATE_DIR). Created here, before USER, so a *named* volume
+# mounted over it inherits appuser ownership instead of root's — a bind mount
+# does not, and must be chowned to uid 1000 on the host.
+RUN mkdir -p /state && chown appuser:appuser /state && chmod 700 /state
+
 COPY pyproject.toml README.md LICENSE /app/
 COPY src /app/src
 

@@ -23,6 +23,7 @@ from .tools.category_tools import register_category_tools
 from .tools.diagnostic_tools import register_diagnostic_tools
 from .tools.transaction_tools import register_transaction_tools
 from .tools.wallet_tools import register_wallet_tools
+from .utils.state import build_state_store
 
 logger = get_logger(__name__)
 
@@ -68,6 +69,9 @@ def build_oauth_provider(settings: Settings) -> SharedSecretOAuthProvider | None
         static_client_id=settings.oauth_client_id,
         static_client_secret=settings.oauth_client_secret_value,
         static_redirect_uris=settings.oauth_redirect_uri_list,
+        # Without this, every restart logs the connected client out: the
+        # parent class keeps clients and tokens in memory only.
+        state_store=build_state_store(settings.state_directory, "oauth_state.json", label="oauth"),
         client_registration_options=ClientRegistrationOptions(enabled=True),
         revocation_options=RevocationOptions(enabled=True),
     )
@@ -145,6 +149,7 @@ def main() -> None:
         delete_tools=settings.enable_delete_tools,
         budget_tools=settings.enable_budget_tools,
         auth_mode=settings.auth_mode,
+        state_dir=settings.state_directory,
         base_url=settings.base_url,
         oauth_enabled=settings.enable_oauth,
         oauth_public_url=settings.public_url if settings.enable_oauth else None,
@@ -158,7 +163,18 @@ def main() -> None:
                 "tools will work without credentials."
             ),
         )
-    elif settings.auth_mode == "firebase" and settings.has_token:
+    if not settings.persistence_enabled and (
+        settings.enable_oauth or settings.auth_mode == "firebase"
+    ):
+        logger.info(
+            "state_not_persisted",
+            hint=(
+                "SPENDEE_STATE_DIR is unset: a rotated Firebase refresh token and any OAuth "
+                "authorization are lost on restart. Point it at a writable volume to keep them."
+            ),
+        )
+
+    if settings.auth_mode == "firebase" and settings.has_token:
         logger.warning(
             "credentials_ambiguous",
             hint="Both SPENDEE_TOKEN and SPENDEE_EMAIL/PASSWORD are set; Firebase sign-in wins.",

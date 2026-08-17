@@ -10,7 +10,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, NoReturn
 
 import httpx
 from tenacity import (
@@ -21,7 +21,7 @@ from tenacity import (
     wait_exponential,
 )
 
-from ..errors import RateLimitError, SchemaError, SpendeeError, TransportError
+from ..errors import AuthenticationError, RateLimitError, SchemaError, SpendeeError, TransportError
 from ..errors.mapping import is_transient_status, map_body_error, map_http_error
 from ..logging_config import get_logger
 
@@ -79,6 +79,7 @@ class BaseAsyncHTTPClient:
         default_headers: Mapping[str, str] | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
         auth_headers_provider: Callable[[], Awaitable[Mapping[str, str]]] | None = None,
+        auth_retry_hook: Callable[[SpendeeError], Awaitable[bool]] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
@@ -89,6 +90,9 @@ class BaseAsyncHTTPClient:
         # Resolved per request, so a token that is minted (and refreshed) at
         # runtime is never frozen into the session headers.
         self._auth_headers_provider = auth_headers_provider
+        # Invoked once per request when the upstream rejects our credentials:
+        # returning True means "I refreshed them, the attempt is worth redoing".
+        self._auth_retry_hook = auth_retry_hook
         self._client: httpx.AsyncClient | None = None
 
     # -- lifecycle ----------------------------------------------------------
@@ -269,7 +273,7 @@ class BaseAsyncHTTPClient:
         if body_error is not None:
             if isinstance(body_error, RateLimitError):
                 raise _Retryable(body_error)
-            raise body_error
+            await self._fail(body_error, attempt=attempt)
 
         error = map_http_error(
             response.status_code,
@@ -281,6 +285,19 @@ class BaseAsyncHTTPClient:
         )
         if is_transient_status(response.status_code):
             raise _Retryable(error)
+        await self._fail(error, attempt=attempt)
+
+    async def _fail(self, error: SpendeeError, *, attempt: int) -> NoReturn:
+        """Raise ``error`` — unless refreshed credentials could still save it.
+
+        A rejected token is the one deterministic 4xx worth retrying: the second
+        attempt carries a *different* credential, not the same request again. It
+        is offered once per request (``attempt == 1``), so a genuinely bad
+        credential still fails fast instead of looping.
+        """
+        if attempt == 1 and self._auth_retry_hook and isinstance(error, AuthenticationError):
+            if await self._auth_retry_hook(error):
+                raise _Retryable(error)
         raise error
 
     def _parse_body(self, response: httpx.Response, *, path: str, request_id: str) -> Any:

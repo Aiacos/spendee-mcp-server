@@ -33,6 +33,30 @@ mid-session, the auth header is resolved **per request** via `BaseAsyncHTTPClien
 accounts capture a refresh token (`SPENDEE_REFRESH_TOKEN`, via `scripts/capture_token.py`) which
 regenerates ID tokens indefinitely. `auth_mode` == firebase covers both.
 
+### Never re-authenticating: three separate mechanisms
+
+`SPENDEE_STATE_DIR` (unset = in-memory, the old behaviour) turns on `utils/state.py::StateStore`,
+a `0600` JSON file written atomically. It backs two of these; the third needs no disk:
+
+1. Google **rotates** the refresh token, and the rotated value exists only in the process.
+   `FirebaseAuthenticator` persists it (`firebase_session.json`) and, on the next stale token, tries
+   every candidate it knows **newest first** — live session, rotated, persisted, configured env
+   value — so a restart resumes from the newest one *and* pasting a freshly captured
+   `SPENDEE_REFRESH_TOKEN` still recovers an account whose stored token was revoked.
+2. Spendee can reject a token before its nominal expiry. `BaseAsyncHTTPClient._fail` offers the
+   `auth_retry_hook` **once per request** (`attempt == 1`) on an `AuthenticationError`;
+   `SpendeeClient._reauthenticate` calls `FirebaseAuthenticator.invalidate()` and the retry carries
+   a different credential. A hard credential failure therefore costs exactly two attempts, not a loop.
+3. `InMemoryOAuthProvider` keeps clients and tokens in dicts, so a restart logged the connector out.
+   `SharedSecretOAuthProvider` mirrors `clients`/`access_tokens`/`refresh_tokens` and their pairing
+   to `oauth_state.json` after every mutation and restores them in `__init__` — dropping entries that
+   fail model validation or have expired, because "log in again" must always beat "will not start".
+   Authorization codes are *not* persisted: five-minute lifetime, only meaningful mid-flow.
+
+In Docker the state dir must be a mounted volume (the container filesystem is read-only) and a
+**named** one, so it inherits `/state`'s `appuser` ownership from the image; a bind mount arrives
+root-owned and the unprivileged process cannot write to it.
+
 ## Commands
 
 ```bash
@@ -152,7 +176,8 @@ spellings and logs `schema_drift` when none match, `as_list`/`as_mapping` strip 
 * **`Money` is `Decimal` internally, plain JSON number on the wire** (see `models/common.py`).
 * **In `models/transactions.py`, `date` is imported as `date_type`.** A field named `date` shadows
   the type in the class namespace and breaks pydantic's deferred annotation evaluation.
-* Secrets reach the process only through env vars; `Settings.safe_summary()` is the loggable view,
+* Secrets reach the process only through env vars — with one deliberate exception, the
+  `SPENDEE_STATE_DIR` files above (opt-in, `0600`, never read at import time). `Settings.safe_summary()` is the loggable view,
   and `utils/redaction.py` runs as a structlog processor over every event.
 
 ## Tests

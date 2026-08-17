@@ -7,6 +7,11 @@ services:
     container_name: spendee-mcp
     env_file:
       - .env
+    environment:
+      # The one writable path in a read-only container: holds the rotated
+      # Firebase refresh token so a restart does not fall back to the older
+      # captured one. Remove both this and the volume to stay in-memory.
+      SPENDEE_STATE_DIR: /state
     restart: unless-stopped
     stdin_open: true
     tty: false
@@ -18,6 +23,8 @@ services:
       - ALL
     tmpfs:
       - /tmp
+    volumes:
+      - spendee-state:/state
 
   # Optional HTTP transport, for MCP clients that cannot spawn a process.
   # Start with:  docker compose --profile http up spendee-mcp-http
@@ -32,6 +39,9 @@ services:
       MCP_TRANSPORT: http
       MCP_HTTP_HOST: 0.0.0.0
       MCP_HTTP_PORT: "8000"
+      # Keeps the rotated Firebase refresh token and, when OAuth is enabled,
+      # the client's authorization across restarts.
+      SPENDEE_STATE_DIR: /state
     # Bound to loopback on purpose: this server holds a financial API token and
     # has no authentication of its own. Do not expose it on 0.0.0.0.
     ports:
@@ -44,3 +54,11 @@ services:
       - ALL
     tmpfs:
       - /tmp
+    volumes:
+      - spendee-state-http:/state
+
+# These volumes hold credentials (a refresh token, OAuth tokens), so treat them
+# like .env: back them up, and delete one to force a full re-authentication.
+volumes:
+  spendee-state:
+  spendee-state-http:

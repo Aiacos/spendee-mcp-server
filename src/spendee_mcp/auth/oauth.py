@@ -20,6 +20,13 @@ This is explicitly a *single-operator* design: one password, no per-client
 accounts, no audit trail beyond the process log. That matches the deployment
 it is built for (a personal Spendee account, one person authorizing their own
 MCP client) and should not be mistaken for multi-tenant auth.
+
+The parent keeps registered clients and issued tokens in plain dicts, so every
+restart — an image update, a host reboot — used to log the connector out. When a
+:class:`~..utils.state.StateStore` is supplied, that state is mirrored to disk
+after each mutation and restored at startup, which is what makes an authorized
+connection outlive the process. Authorization codes are deliberately *not*
+persisted: they live five minutes and only exist mid-flow.
 """
 
 from __future__ import annotations
@@ -32,16 +39,19 @@ from dataclasses import dataclass
 from fastmcp import FastMCP
 from fastmcp.server.auth.providers.in_memory import InMemoryOAuthProvider
 from mcp.server.auth.provider import (
+    AccessToken,
     AuthorizationCode,
     AuthorizationParams,
     AuthorizeError,
+    RefreshToken,
     construct_redirect_uri,
 )
-from mcp.shared.auth import OAuthClientInformationFull
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
 
 from ..logging_config import get_logger
+from ..utils.state import StateStore
 
 logger = get_logger(__name__)
 
@@ -82,12 +92,17 @@ class SharedSecretOAuthProvider(InMemoryOAuthProvider):
         static_client_id: str | None = None,
         static_client_secret: str | None = None,
         static_redirect_uris: list[str] | None = None,
+        state_store: StateStore | None = None,
         **kwargs: object,
     ) -> None:
         super().__init__(base_url=base_url, **kwargs)  # type: ignore[arg-type]
         self._password = password
         self.login_path = login_path
         self._pending: dict[str, _PendingAuthorization] = {}
+        self._store = state_store or StateStore(None, label="oauth")
+        self._restore()
+        # Registered last: the configured static client wins over a stale copy
+        # of itself restored from disk.
         if static_client_id and static_client_secret:
             self._register_static_client(
                 static_client_id, static_client_secret, static_redirect_uris or []
@@ -119,6 +134,97 @@ class SharedSecretOAuthProvider(InMemoryOAuthProvider):
             client_id=client_id,
             redirect_uris=redirect_uris,
         )
+
+    # -- persistence ---------------------------------------------------------
+    def _restore(self) -> None:
+        """Reload clients and tokens written by a previous run.
+
+        Every entry is validated individually and a bad one is dropped: a state
+        file written by another version of the models must degrade to "log in
+        again", never to a server that refuses to start.
+        """
+        if not self._store.enabled:
+            return
+        data = self._store.load()
+        if not data:
+            return
+        now = time.time()
+        restored = {"clients": 0, "access_tokens": 0, "refresh_tokens": 0}
+
+        for raw in data.get("clients") or []:
+            try:
+                client = OAuthClientInformationFull.model_validate(raw)
+            except ValueError:
+                continue
+            if client.client_id:
+                self.clients[client.client_id] = client
+                restored["clients"] += 1
+
+        for raw in data.get("access_tokens") or []:
+            try:
+                token = AccessToken.model_validate(raw)
+            except ValueError:
+                continue
+            if token.expires_at is not None and token.expires_at < now:
+                continue  # already dead; nothing to gain by keeping it
+            self.access_tokens[token.token] = token
+            restored["access_tokens"] += 1
+
+        for raw in data.get("refresh_tokens") or []:
+            try:
+                token = RefreshToken.model_validate(raw)
+            except ValueError:
+                continue
+            if token.expires_at is not None and token.expires_at < now:
+                continue
+            self.refresh_tokens[token.token] = token
+            restored["refresh_tokens"] += 1
+
+        # Pairings are only meaningful while both halves survived the pruning.
+        for access, refresh in (data.get("pairs") or {}).items():
+            if access in self.access_tokens and refresh in self.refresh_tokens:
+                self._access_to_refresh_map[access] = refresh
+                self._refresh_to_access_map[refresh] = access
+
+        logger.info("oauth_state_restored", **restored)
+
+    def _persist(self) -> None:
+        if not self._store.enabled:
+            return
+        self._store.save(
+            {
+                "version": 1,
+                "clients": [c.model_dump(mode="json") for c in self.clients.values()],
+                "access_tokens": [t.model_dump(mode="json") for t in self.access_tokens.values()],
+                "refresh_tokens": [t.model_dump(mode="json") for t in self.refresh_tokens.values()],
+                "pairs": dict(self._access_to_refresh_map),
+            }
+        )
+
+    async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        await super().register_client(client_info)
+        self._persist()
+
+    async def exchange_authorization_code(
+        self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
+    ) -> OAuthToken:
+        token = await super().exchange_authorization_code(client, authorization_code)
+        self._persist()
+        return token
+
+    async def exchange_refresh_token(
+        self,
+        client: OAuthClientInformationFull,
+        refresh_token: RefreshToken,
+        scopes: list[str],
+    ) -> OAuthToken:
+        token = await super().exchange_refresh_token(client, refresh_token, scopes)
+        self._persist()
+        return token
+
+    async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+        await super().revoke_token(token)
+        self._persist()
 
     def _prune_pending(self) -> None:
         now = time.time()

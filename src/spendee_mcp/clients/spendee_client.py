@@ -31,9 +31,10 @@ from ..config import (
     CAP_WALLETS_READ,
     Settings,
 )
-from ..errors import AuthenticationError, AuthorizationError
+from ..errors import AuthenticationError, AuthorizationError, SpendeeError
 from ..logging_config import get_logger
 from ..utils.dates import to_api_date
+from ..utils.state import build_state_store
 from .base import BaseAsyncHTTPClient, HTTPResult
 from .firebase_auth import FirebaseAuthenticator
 
@@ -142,6 +143,11 @@ class SpendeeClient(BaseAsyncHTTPClient):
                 config_url=settings.firebase_config_url,
                 timeout=settings.timeout_seconds,
                 transport=auth_transport,
+                # Survives a restart: Google rotates the refresh token, and the
+                # rotated value exists only here until it is written down.
+                token_store=build_state_store(
+                    settings.state_directory, "firebase_session.json", label="firebase"
+                ),
             )
 
         super().__init__(
@@ -157,8 +163,23 @@ class SpendeeClient(BaseAsyncHTTPClient):
             },
             transport=transport,
             auth_headers_provider=self._firebase_auth_headers if self.authenticator else None,
+            auth_retry_hook=self._reauthenticate if self.authenticator else None,
         )
         self.settings = settings
+
+    async def _reauthenticate(self, error: SpendeeError) -> bool:
+        """Drop the cached ID token so the retry mints a fresh one.
+
+        Spendee can reject a token this process still considers valid — a
+        revoked session, or clock skew against the ``exp`` claim. Without this
+        the operator sees "authentication expired" until they restart the
+        server; with it the next attempt simply signs in again.
+        """
+        if self.authenticator is None:  # pragma: no cover - guarded by the constructor
+            return False
+        logger.info("spendee_auth_rejected_reauthenticating", error_type=error.error_type)
+        self.authenticator.invalidate()
+        return True
 
     async def _firebase_auth_headers(self) -> dict[str, str]:
         """Mint (or reuse) a Firebase ID token and shape it as the auth header."""

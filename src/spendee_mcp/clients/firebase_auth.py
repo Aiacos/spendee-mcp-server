@@ -5,19 +5,25 @@ uses the resulting ID token as the ``Authorization`` bearer for
 ``api.spendee.com``. This module implements that exchange so the server can log
 in on its own instead of relying on a hand-captured token that expires in an hour.
 
-Two caveats the caller must handle:
+Three caveats the caller must handle:
 
 * an ID token lives ~1 hour; the refresh token is long-lived and is what keeps a
   session alive. :class:`FirebaseAuthenticator` refreshes ahead of expiry;
 * **only password accounts can sign in this way.** An account created with
   "Sign in with Google/Apple/Facebook" has no password, and the error raised for
-  that case says so explicitly rather than looking like a typo'd password.
+  that case says so explicitly rather than looking like a typo'd password;
+* Google **may rotate the refresh token** on any refresh. The rotated value is
+  the only one guaranteed to keep working, and it exists nowhere but this
+  process — so with a :class:`~..utils.state.StateStore` it is written to disk
+  immediately, and a restart resumes from it instead of from the (older)
+  captured ``SPENDEE_REFRESH_TOKEN``.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +32,7 @@ import httpx
 from ..config import DEFAULT_FIREBASE_CONFIG_URL
 from ..errors import AuthenticationError, ConfigurationError, TransportError
 from ..logging_config import get_logger
+from ..utils.state import StateStore
 
 logger = get_logger(__name__)
 
@@ -75,6 +82,7 @@ class FirebaseAuthenticator:
         config_url: str = DEFAULT_FIREBASE_CONFIG_URL,
         timeout: float = 30.0,
         transport: httpx.AsyncBaseTransport | None = None,
+        token_store: StateStore | None = None,
     ) -> None:
         if not refresh_token and not (email and password):
             raise ConfigurationError(
@@ -82,11 +90,16 @@ class FirebaseAuthenticator:
             )
         self._email = email
         self._password = password
+        #: The captured token from the environment. Kept immutable so it stays
+        #: usable as a fallback when a rotated/persisted token is rejected.
         self._refresh_token = refresh_token
         self._api_key = api_key
         self._config_url = config_url
         self._timeout = timeout
         self._transport = transport
+        self._store = token_store or StateStore(None, label="firebase")
+        #: Newest token Google handed back, kept across an invalidated session.
+        self._rotated_refresh_token: str | None = None
         self._session: FirebaseSession | None = None
         self._lock = asyncio.Lock()
 
@@ -102,30 +115,44 @@ class FirebaseAuthenticator:
             if self._session and self._session.is_fresh:
                 return self._session.id_token
 
-            # Refresh with whatever refresh token we hold — from a live session
-            # or captured from a browser. Rotation keeps the newest one.
-            refresh = self._session.refresh_token if self._session else self._refresh_token
-            if refresh:
+            # Every refresh token we know of, newest first: the live session's,
+            # the one persisted by a previous run, then the captured env value.
+            # Trying them in order is what lets an operator recover by pasting a
+            # fresh SPENDEE_REFRESH_TOKEN without first deleting the state file.
+            tried_refresh = False
+            for source, refresh in self._refresh_candidates():
+                tried_refresh = True
                 try:
-                    self._session = await self._refresh(refresh)
-                    self._refresh_token = self._session.refresh_token
-                    logger.info("firebase_token_refreshed")
-                    return self._session.id_token
+                    self._adopt(await self._refresh(refresh))
                 except AuthenticationError:
-                    logger.info("firebase_refresh_rejected")
+                    logger.info("firebase_refresh_rejected", source=source)
                     self._session = None
-                    if not self.can_sign_in:
-                        raise AuthenticationError(
-                            "The Firebase refresh token was rejected (revoked or expired) and "
-                            "no email/password is set to re-authenticate. Re-capture "
-                            "SPENDEE_REFRESH_TOKEN from a fresh browser session.",
-                            details={"auth": "refresh_token"},
-                        ) from None
+                    continue
+                logger.info("firebase_token_refreshed", source=source)
+                return self._session.id_token  # type: ignore[union-attr]
 
-            self._session = await self._sign_in()
-            self._refresh_token = self._session.refresh_token
-            logger.info("firebase_signed_in", user_id=self._session.user_id)
-            return self._session.id_token
+            if not self.can_sign_in and tried_refresh:
+                raise AuthenticationError(
+                    "The Firebase refresh token was rejected (revoked or expired) and "
+                    "no email/password is set to re-authenticate. Re-capture "
+                    "SPENDEE_REFRESH_TOKEN from a fresh browser session.",
+                    details={"auth": "refresh_token"},
+                )
+
+            self._adopt(await self._sign_in())
+            logger.info("firebase_signed_in", user_id=self._session.user_id)  # type: ignore[union-attr]
+            return self._session.id_token  # type: ignore[union-attr]
+
+    def invalidate(self) -> None:
+        """Discard the cached ID token so the next call mints a new one.
+
+        Used when Spendee rejects a token that has not reached its nominal
+        expiry — clock skew, or a session revoked upstream. The refresh token is
+        deliberately kept: it is what makes recovery possible without an operator.
+        """
+        if self._session is not None:
+            logger.info("firebase_session_invalidated")
+            self._session = None
 
     async def sign_in_methods(self, email: str | None = None) -> list[str]:
         """Ask Firebase which providers an address can sign in with.
@@ -146,6 +173,36 @@ class FirebaseAuthenticator:
             return []
         methods = data.get("signinMethods") or data.get("allProviders") or []
         return [str(method) for method in methods]
+
+    # -- refresh-token bookkeeping -----------------------------------------
+    def _refresh_candidates(self) -> Iterator[tuple[str, str]]:
+        """Yield ``(source, refresh_token)`` newest first, without duplicates."""
+        seen: set[str] = set()
+        candidates = (
+            ("session", self._session.refresh_token if self._session else None),
+            ("rotated", self._rotated_refresh_token),
+            ("state", self._stored_refresh_token()),
+            ("env", self._refresh_token),
+        )
+        for source, token in candidates:
+            if token and token not in seen:
+                seen.add(token)
+                yield source, token
+
+    def _stored_refresh_token(self) -> str | None:
+        if not self._store.enabled:
+            return None
+        value = self._store.load().get("refresh_token")
+        return str(value) if value else None
+
+    def _adopt(self, session: FirebaseSession) -> None:
+        """Install a new session and persist its refresh token if it changed."""
+        self._session = session
+        if session.refresh_token and session.refresh_token != self._rotated_refresh_token:
+            self._rotated_refresh_token = session.refresh_token
+            if self._store.enabled and session.refresh_token != self._stored_refresh_token():
+                self._store.save({"refresh_token": session.refresh_token})
+                logger.info("firebase_refresh_token_persisted")
 
     # -- internals ---------------------------------------------------------
     async def _sign_in(self) -> FirebaseSession:

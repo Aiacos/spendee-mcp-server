@@ -329,6 +329,7 @@ configured, whether the API is reachable, and whether the credentials were accep
 | `SPENDEE_EMAIL` | _(empty)_ | Option B: with the password, signs in through Firebase. |
 | `SPENDEE_PASSWORD` | _(empty)_ | Option B. Password accounts only, not social sign-in. |
 | `SPENDEE_FIREBASE_API_KEY` | _(discovered)_ | Public web key; fetched from Spendee when empty. |
+| `SPENDEE_STATE_DIR` | _(empty)_ | Directory keeping authentication alive across restarts. See *Staying authenticated* below. |
 | `SPENDEE_AUTH_HEADER` | `Authorization` | Configurable because the real scheme is undocumented. |
 | `SPENDEE_AUTH_SCHEME` | `Bearer` | Set empty to send a bare token value. |
 | `SPENDEE_DEVICE_UUID` | _(empty)_ | Device id from your session. What the web client sends. |
@@ -350,6 +351,37 @@ configured, whether the API is reachable, and whether the credentials were accep
 | `LOG_FORMAT` | `json` | `json` \| `console`. Always written to stderr. |
 
 Flags are read at startup: **restart the server after changing one.**
+
+### Staying authenticated (`SPENDEE_STATE_DIR`)
+
+An ID token lives an hour and is refreshed automatically, so in a long-running process
+authentication does not expire. Three things could still end it, and each is handled:
+
+1. **Google rotates the refresh token.** The rotated value exists only in the running process, so a
+   restart used to fall back to the older captured `SPENDEE_REFRESH_TOKEN`. With `SPENDEE_STATE_DIR`
+   set, the newest token is written to `firebase_session.json` (mode `0600`) as soon as it is issued
+   and reused on the next start. The configured value stays as a fallback: paste a freshly captured
+   token into the environment and it is tried automatically when the stored one is refused.
+2. **Spendee rejects a token this server still considers valid** (a revoked session, clock skew).
+   The call is not failed: the ID token is discarded, a new one minted, and the request retried
+   once — after that a genuine credential failure still fails fast.
+3. **The OAuth layer forgets its clients on restart.** FastMCP keeps registered clients and issued
+   tokens in memory, so every restart sent the connector back to the login page. With
+   `SPENDEE_STATE_DIR` set, that state is mirrored to `oauth_state.json` and restored at startup, so
+   an authorized connector stays authorized across updates and reboots.
+
+```env
+SPENDEE_STATE_DIR=/state
+```
+
+Both compose files already set this and mount a named volume at `/state`; in Docker it must be a
+volume, since the container filesystem is read-only. The files hold live credentials — treat the
+volume like `.env`, and delete it to force a full re-authentication. Leave the variable empty to
+keep everything in memory (the previous behaviour); the server logs `state_not_persisted` at startup
+when that is the case.
+
+What this cannot survive: a refresh token that Firebase itself invalidates — changing the account
+password, signing out of all devices, or deleting the session. Then re-run `scripts/capture_token.py`.
 
 ### Authentication caveat
 

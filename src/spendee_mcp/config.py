@@ -73,6 +73,14 @@ class Settings(BaseSettings):
         default=DEFAULT_FIREBASE_CONFIG_URL, alias="SPENDEE_FIREBASE_CONFIG_URL"
     )
 
+    # Directory for state that must survive a restart: the newest Firebase
+    # refresh token (Google rotates it, and only this process sees the rotated
+    # value) and the OAuth 2.1 state of this server's own endpoint. Unset means
+    # in-memory only — every restart then re-reads SPENDEE_REFRESH_TOKEN and
+    # makes OAuth clients log in again. Must be a writable volume in Docker,
+    # where the root filesystem is read-only.
+    state_dir: str | None = Field(default=None, alias="SPENDEE_STATE_DIR")
+
     api_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_API_UUID")
     device_uuid: SecretStr | None = Field(default=None, alias="SPENDEE_DEVICE_UUID")
     platform: str | None = Field(default=None, alias="SPENDEE_PLATFORM")
@@ -195,6 +203,15 @@ class Settings(BaseSettings):
         return bool(_secret_str(self.refresh_token))
 
     @property
+    def state_directory(self) -> str | None:
+        """Configured state directory, treating blank as unset."""
+        return (self.state_dir or "").strip() or None
+
+    @property
+    def persistence_enabled(self) -> bool:
+        return self.state_directory is not None
+
+    @property
     def auth_mode(self) -> AuthMode:
         """How this server will authenticate.
 
@@ -284,6 +301,7 @@ class Settings(BaseSettings):
             "token_configured": self.has_token,
             "login_configured": self.has_login_credentials,
             "refresh_token_configured": self.has_refresh_token,
+            "state_dir": self.state_directory,
             # Names only: Api-Uuid identifies the client app and is credential-like.
             "client_headers": self.configured_client_headers,
             "timeout_seconds": self.timeout_seconds,
