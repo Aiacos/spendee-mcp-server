@@ -134,6 +134,7 @@ async def test_wallet_tools_expose_the_json_envelope(wallets_payload):
             "wallets:read",
             "categories:read",
             "transactions:read",
+            "banks:read",
             "budgets:read",
         ],
     }

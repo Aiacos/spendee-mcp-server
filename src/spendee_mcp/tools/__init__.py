@@ -22,7 +22,13 @@ from ..config import Settings
 from ..errors import CapabilityDisabledError, ConfigurationError, SpendeeError, ValidationError
 from ..logging_config import get_logger
 from ..models.common import error_response
-from ..services import BudgetService, CategoryService, TransactionService, WalletService
+from ..services import (
+    BankService,
+    BudgetService,
+    CategoryService,
+    TransactionService,
+    WalletService,
+)
 
 logger = get_logger(__name__)
 
@@ -39,6 +45,7 @@ class ToolContext:
         self.categories = CategoryService(self.client)
         self.transactions = TransactionService(self.client)
         self.budgets = BudgetService(self.client)
+        self.banks = BankService(self.client)
 
     def require_auth(self) -> None:
         """Fail fast, and clearly, instead of sending an unauthenticated request.

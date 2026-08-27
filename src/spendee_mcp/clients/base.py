@@ -188,7 +188,9 @@ class BaseAsyncHTTPClient:
         attempt: int,
         raise_for_status: bool,
     ) -> HTTPResult:
-        url = "/" + path.lstrip("/")
+        # An absolute URL bypasses the session base_url (httpx semantics) — used
+        # for the bank-aggregation host, which shares auth but not the hostname.
+        url = path if path.startswith(("http://", "https://")) else "/" + path.lstrip("/")
         # Resolved before the timer starts: a sign-in or token refresh is not
         # part of the upstream request's latency.
         auth_headers = (

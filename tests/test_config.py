@@ -24,6 +24,7 @@ def test_capabilities_reflect_flags():
         "wallets:read",
         "categories:read",
         "transactions:read",
+        "banks:read",
         "budgets:read",
     ]
 

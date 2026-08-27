@@ -21,6 +21,8 @@ from typing import Any
 import httpx
 
 from ..config import (
+    CAP_BANKS_READ,
+    CAP_BANKS_SYNC,
     CAP_BUDGETS_DELETE,
     CAP_BUDGETS_READ,
     CAP_BUDGETS_WRITE,
@@ -48,6 +50,10 @@ class Endpoint:
     ``method`` defaults to POST: the observed routes are RPC-style verbs
     (``wallet-create-transaction``) rather than REST resources. If a deployment
     answers 405, flipping the method here is the whole fix.
+
+    ``host`` selects which base URL the path is resolved against: ``"api"``
+    (api.spendee.com) or ``"bank"`` — the aggregator at ``SPENDEE_BANK_API_URL``
+    (api2.spendee.com), where bank logins and the sync trigger live.
     """
 
     path: str
@@ -55,6 +61,7 @@ class Endpoint:
     method: str = "POST"
     mutating: bool = False
     destructive: bool = False
+    host: str = "api"
 
 
 #: THE endpoint registry. Patch here — nowhere else — when Spendee moves a route.
@@ -82,6 +89,17 @@ ENDPOINTS: dict[str, Endpoint] = {
     "budget_delete": Endpoint(
         "v1.7/delete-budget", CAP_BUDGETS_DELETE, mutating=True, destructive=True
     ),
+    # Bank aggregation. Paths recovered from the live web bundle (2026-08-26)
+    # and the archived wrapper; the refresh route answered 401 (not 404) to an
+    # unauthenticated probe, so the paths exist, but their request/response
+    # shapes are still assumptions.
+    "bank_logins_list": Endpoint("v1.3/banks-get-all", CAP_BANKS_READ),
+    "bank_login_detail": Endpoint(
+        "v2/bankLogins/detail", CAP_BANKS_READ, method="GET", host="bank"
+    ),
+    "bank_login_refresh": Endpoint(
+        "v2/logins/refresh", CAP_BANKS_SYNC, method="PUT", mutating=True, host="bank"
+    ),
 }
 
 # --- Request body field names ----------------------------------------------
@@ -108,6 +126,20 @@ F_NOTE = "note"
 F_MADE_AT = "start_date"
 F_NAME = "name"
 F_PERIOD = "period"
+
+# The aggregator (api2) uses camelCase, unlike the main API's snake_case: these
+# names come verbatim from the web bundle and the archived wrapper, not from the
+# same live verification as the F_* fields above.
+F_BANK_LOGIN_ID = "loginId"
+F_OAUTH_RETURN_URL = "oAuthReturnUrl"
+F_BANK_LOGIN_ID_QUERY = "bankLoginId"
+F_INCLUDE_BANK = "includeBank"
+
+#: Where the aggregator sends the user back after an interactive (OAuth/SCA)
+#: re-authentication. Mirrors the web app's own return route.
+OAUTH_RETURN_URL_TEMPLATE = (
+    "https://app.spendee.com/wallet/{wallet_id}/transactions/sync-account/oauth-return"
+)
 
 
 class SpendeeClient(BaseAsyncHTTPClient):
@@ -200,9 +232,12 @@ class SpendeeClient(BaseAsyncHTTPClient):
     ) -> HTTPResult:
         """Invoke a registered endpoint by key."""
         endpoint = ENDPOINTS[key]
+        path = endpoint.path
+        if endpoint.host == "bank":
+            path = f"{self.settings.bank_base_url}/{endpoint.path}"
         return await self.request(
             endpoint.method,
-            endpoint.path,
+            path,
             params=params,
             json=json,
             raise_for_status=raise_for_status,
@@ -370,6 +405,34 @@ class SpendeeClient(BaseAsyncHTTPClient):
     async def delete_budget(self, budget_id: str) -> Any:
         return await self.payload("budget_delete", json={F_BUDGET_ID: budget_id})
 
+    # -- bank logins ---------------------------------------------------------
+    async def list_bank_logins(self) -> Any:
+        return await self.payload("bank_logins_list", json={})
+
+    async def get_bank_login_detail(self, login_id: str) -> Any:
+        return await self.payload(
+            "bank_login_detail",
+            params={F_BANK_LOGIN_ID_QUERY: login_id, F_INCLUDE_BANK: 1},
+        )
+
+    async def refresh_bank_login(self, *, login_id: str, wallet_id: str) -> Any:
+        """Queue a bank sync at the aggregator — the web app's "Sync account".
+
+        The ``clientVersion``/``clientPlatform`` query pair is baked into the
+        web app's own URL for this route, so it is treated as required.
+        """
+        return await self.payload(
+            "bank_login_refresh",
+            params={
+                "clientVersion": self.settings.app_version or "master",
+                "clientPlatform": "WEB",
+            },
+            json={
+                F_BANK_LOGIN_ID: login_id,
+                F_OAUTH_RETURN_URL: OAUTH_RETURN_URL_TEMPLATE.format(wallet_id=wallet_id),
+            },
+        )
+
     # -- diagnostics --------------------------------------------------------
     async def probe(self, key: str) -> dict[str, Any]:
         """Call a read endpoint without raising, to observe whether it responds.
@@ -423,6 +486,7 @@ def endpoint_registry() -> dict[str, dict[str, Any]]:
             "capability": endpoint.capability,
             "mutating": endpoint.mutating,
             "destructive": endpoint.destructive,
+            "host": endpoint.host,
         }
         for key, endpoint in ENDPOINTS.items()
     }

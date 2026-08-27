@@ -73,7 +73,17 @@ not documentation, and may change without notice:
 | Budgets (read) | `spendee_list_budgets` | ✅ enabled |
 | Budgets (write) | `spendee_create_budget`, `spendee_update_budget` | ❌ off |
 | Budgets (delete) | `spendee_delete_budget` | ❌ off |
+| Bank logins (read) | `spendee_list_bank_logins` | ✅ enabled |
+| Bank sync | `spendee_sync_bank_login` | ❌ off |
 | Diagnostics | `spendee_health_check`, `spendee_discover_capabilities` | ✅ enabled |
+
+`spendee_sync_bank_login` is the web app's **"Sync account"** button: it queues a refresh of a
+bank-linked wallet at Spendee's aggregator (`api2.spendee.com`, verified live 2026-08-26). The
+refresh is asynchronous on Spendee's side — new transactions appear once the bank answers. A result
+of `action_required` means the bank wants an interactive re-authentication (PSD2) that only you can
+complete at the returned URL; `started` means the sync is queued. Called with no `login_id`, it
+refreshes every login the aggregator currently allows. Enable it with
+`SPENDEE_ENABLE_SYNC_TOOLS=true`.
 
 Other properties:
 
@@ -325,6 +335,7 @@ configured, whether the API is reachable, and whether the credentials were accep
 | Variable | Default | Notes |
 |---|---|---|
 | `SPENDEE_BASE_URL` | `https://api.spendee.com` | Verified reachable. Change if the API moves. |
+| `SPENDEE_BANK_API_URL` | `https://api2.spendee.com` | Bank-aggregation host (bank logins, sync). |
 | `SPENDEE_TOKEN` | _(empty)_ | Option A: captured token. Env var or Docker secret only. |
 | `SPENDEE_EMAIL` | _(empty)_ | Option B: with the password, signs in through Firebase. |
 | `SPENDEE_PASSWORD` | _(empty)_ | Option B. Password accounts only, not social sign-in. |
@@ -342,6 +353,7 @@ configured, whether the API is reachable, and whether the credentials were accep
 | `SPENDEE_ENABLE_WRITE_TOOLS` | `false` | Registers create/update tools. |
 | `SPENDEE_ENABLE_DELETE_TOOLS` | `false` | Registers delete tools. |
 | `SPENDEE_ENABLE_BUDGET_TOOLS` | `true` | Gates the whole budget group. |
+| `SPENDEE_ENABLE_SYNC_TOOLS` | `false` | Registers the bank-sync trigger tool. |
 | `MCP_TRANSPORT` | `stdio` | `stdio` \| `http` \| `sse`. |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | `0.0.0.0` / `8000` | Only used by non-stdio transports. |
 | `SPENDEE_MCP_ENABLE_OAUTH` | `false` | See *OAuth 2.1* below. Only matters for `MCP_TRANSPORT=http`. |

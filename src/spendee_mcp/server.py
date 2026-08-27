@@ -18,6 +18,7 @@ from .clients.spendee_client import SpendeeClient
 from .config import Settings, get_settings
 from .logging_config import configure_logging, get_logger
 from .tools import ToolContext
+from .tools.bank_tools import register_bank_tools
 from .tools.budget_tools import register_budget_tools
 from .tools.category_tools import register_category_tools
 from .tools.diagnostic_tools import register_diagnostic_tools
@@ -102,6 +103,7 @@ def build_server(
     tools += register_category_tools(mcp, context)
     tools += register_transaction_tools(mcp, context)
     tools += register_budget_tools(mcp, context)
+    tools += register_bank_tools(mcp, context)
     # Diagnostics register last so they can report the full tool list.
     tools += register_diagnostic_tools(mcp, context, lambda: sorted(tools))
 
@@ -148,6 +150,7 @@ def main() -> None:
         write_tools=settings.enable_write_tools,
         delete_tools=settings.enable_delete_tools,
         budget_tools=settings.enable_budget_tools,
+        sync_tools=settings.enable_sync_tools,
         auth_mode=settings.auth_mode,
         state_dir=settings.state_directory,
         base_url=settings.base_url,

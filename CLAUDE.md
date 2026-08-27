@@ -25,6 +25,23 @@ Two upstream behaviours **verified against the live API (2026-07-30)**:
    through **Firebase** (project `spendee-app`, public config at `app.spendee.com/firebase-config`,
    email/password sign-in enabled). Verified: api.spendee.com accepts a Firebase ID token as bearer.
 
+Also **verified live (2026-08-27)**: `v1.8/wallet-get-transactions` honours only
+`limit`/`offset` — it ignores `start_date`/`end_date`/`category_id` in every spelling tried, and
+returns records in no useful order. `TransactionService.list_transactions` therefore pages through
+the whole set (capped) and applies filtering, sorting and pagination itself; don't "optimise" that
+back into a single upstream page.
+
+A third behaviour **verified live (2026-08-26)**: bank aggregation lives on a **second host**,
+`https://api2.spendee.com` (`Settings.bank_base_url`, the web app's `SERVER_BANK_API_URL`). It
+accepts the same Firebase bearer, answers the same envelope style but with `service: aggregator.*`,
+and — unlike the main API — uses **camelCase** request fields (`loginId`, `bankLoginId`). The
+"Sync account" trigger is `PUT v2/logins/refresh` with `{loginId, oAuthReturnUrl}` +
+`clientVersion`/`clientPlatform` query params; it answers `{"url": ...}` and the URL's path is the
+verdict (`/wait` = queued, `/finish/error` = failed, anything else = interactive re-auth needed —
+`services/bank_service.py::classify_sync_url`). `Endpoint.host` selects the base URL per route;
+`bank_logins_list` (`v1.3/banks-get-all`) stays on the main host. The sync tool is gated by
+`SPENDEE_ENABLE_SYNC_TOOLS` (mutating, not destructive, off by default).
+
 `Settings.auth_mode` picks between two credential styles: `static_token` (a captured
 `SPENDEE_TOKEN`) and `firebase` (`SPENDEE_EMAIL`/`SPENDEE_PASSWORD` → `clients/firebase_auth.py`,
 which signs in and refreshes). Firebase wins when both are set. Because a minted token is refreshed

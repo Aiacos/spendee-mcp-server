@@ -66,6 +66,7 @@ services:
       SPENDEE_ENABLE_WRITE_TOOLS: "false"
       SPENDEE_ENABLE_DELETE_TOOLS: "false"
       SPENDEE_ENABLE_BUDGET_TOOLS: "true"
+      SPENDEE_ENABLE_SYNC_TOOLS: "false"
       # --- transport --------------------------------------------------------
       MCP_TRANSPORT: http
       MCP_HTTP_HOST: 0.0.0.0
@@ -171,6 +172,10 @@ services:
           description:
             en_us: "Expose the budget tool group."
             it_it: "Espone il gruppo di tool sui budget."
+        - container: SPENDEE_ENABLE_SYNC_TOOLS
+          description:
+            en_us: "Allow triggering a bank sync (the web app's 'Sync account'). Queues a real refresh at the bank aggregator."
+            it_it: "Abilita l'avvio della sincronizzazione bancaria ('Sincronizza account'). Accoda un refresh reale presso l'aggregatore."
         - container: SPENDEE_BASE_URL
           description:
             en_us: "Spendee API base URL. Change this first if every call returns 404."

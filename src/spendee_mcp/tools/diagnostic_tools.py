@@ -185,6 +185,7 @@ def register_diagnostic_tools(
             "write_tools": ctx.settings.enable_write_tools,
             "delete_tools": ctx.settings.enable_delete_tools,
             "budget_tools": ctx.settings.enable_budget_tools,
+            "sync_tools": ctx.settings.enable_sync_tools,
         }
 
         probes: list[dict[str, Any]] = []

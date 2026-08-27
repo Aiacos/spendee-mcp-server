@@ -30,6 +30,8 @@ CAP_TRANSACTIONS_DELETE = "transactions:delete"
 CAP_BUDGETS_READ = "budgets:read"
 CAP_BUDGETS_WRITE = "budgets:write"
 CAP_BUDGETS_DELETE = "budgets:delete"
+CAP_BANKS_READ = "banks:read"
+CAP_BANKS_SYNC = "banks:sync"
 
 
 class Settings(BaseSettings):
@@ -44,6 +46,11 @@ class Settings(BaseSettings):
 
     # --- Spendee connection -------------------------------------------------
     base_url: str = Field(default="https://api.spendee.com", alias="SPENDEE_BASE_URL")
+    # Spendee's bank-aggregation API is a second host (the web app's
+    # SERVER_BANK_API_URL): bank logins and the "sync account" trigger live
+    # there, not on api.spendee.com. Same bearer, same envelope style, but the
+    # `service` marker is `aggregator.*` instead of `api.*`.
+    bank_base_url: str = Field(default="https://api2.spendee.com", alias="SPENDEE_BANK_API_URL")
     token: SecretStr | None = Field(default=None, alias="SPENDEE_TOKEN")
     auth_header: str = Field(default="Authorization", alias="SPENDEE_AUTH_HEADER")
     auth_scheme: str = Field(default="Bearer", alias="SPENDEE_AUTH_SCHEME")
@@ -98,6 +105,9 @@ class Settings(BaseSettings):
     enable_write_tools: bool = Field(default=False, alias="SPENDEE_ENABLE_WRITE_TOOLS")
     enable_delete_tools: bool = Field(default=False, alias="SPENDEE_ENABLE_DELETE_TOOLS")
     enable_budget_tools: bool = Field(default=True, alias="SPENDEE_ENABLE_BUDGET_TOOLS")
+    # Bank sync is mutating (it queues a refresh at the aggregator) but not
+    # destructive; still off by default like every other mutating capability.
+    enable_sync_tools: bool = Field(default=False, alias="SPENDEE_ENABLE_SYNC_TOOLS")
 
     # --- MCP transport ------------------------------------------------------
     transport: Transport = Field(default="stdio", alias="MCP_TRANSPORT")
@@ -138,12 +148,12 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO", alias="LOG_LEVEL")
     log_format: Literal["json", "console"] = Field(default="json", alias="LOG_FORMAT")
 
-    @field_validator("base_url")
+    @field_validator("base_url", "bank_base_url")
     @classmethod
     def _strip_trailing_slash(cls, value: str) -> str:
         value = value.strip()
         if not value.startswith(("http://", "https://")):
-            raise ValueError("SPENDEE_BASE_URL must start with http:// or https://")
+            raise ValueError("Spendee base URLs must start with http:// or https://")
         return value.rstrip("/")
 
     @field_validator("log_level")
@@ -279,7 +289,9 @@ class Settings(BaseSettings):
 
     def capabilities(self) -> list[str]:
         """Capabilities currently enabled by configuration (flags only, no probing)."""
-        caps = [CAP_WALLETS_READ, CAP_CATEGORIES_READ, CAP_TRANSACTIONS_READ]
+        caps = [CAP_WALLETS_READ, CAP_CATEGORIES_READ, CAP_TRANSACTIONS_READ, CAP_BANKS_READ]
+        if self.enable_sync_tools:
+            caps.append(CAP_BANKS_SYNC)
         if self.enable_write_tools:
             caps.append(CAP_TRANSACTIONS_WRITE)
         if self.enable_delete_tools:
@@ -296,6 +308,7 @@ class Settings(BaseSettings):
         """Loggable view of the configuration. Never contains the token itself."""
         return {
             "base_url": self.base_url,
+            "bank_base_url": self.bank_base_url,
             "auth_header": self.auth_header,
             "auth_mode": self.auth_mode,
             "token_configured": self.has_token,
@@ -312,6 +325,7 @@ class Settings(BaseSettings):
             "write_tools": self.enable_write_tools,
             "delete_tools": self.enable_delete_tools,
             "budget_tools": self.enable_budget_tools,
+            "sync_tools": self.enable_sync_tools,
             "log_level": self.log_level,
         }
 

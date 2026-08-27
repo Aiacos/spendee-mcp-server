@@ -16,7 +16,9 @@ READ_TOOLS = {
     "spendee_get_transaction",
     "spendee_health_check",
     "spendee_discover_capabilities",
+    "spendee_list_bank_logins",
 }
+SYNC_TOOLS = {"spendee_sync_bank_login"}
 WRITE_TOOLS = {
     "spendee_create_transaction",
     "spendee_update_transaction",
@@ -37,6 +39,7 @@ async def test_default_server_is_read_only():
     assert READ_TOOLS | {"spendee_list_budgets"} == names
     assert not names & WRITE_TOOLS
     assert not names & DELETE_TOOLS
+    assert not names & SYNC_TOOLS
 
 
 async def test_write_flag_registers_write_tools_only():
@@ -90,6 +93,7 @@ async def test_discover_capabilities_reports_flags_and_tools():
         "write_tools": True,
         "delete_tools": False,
         "budget_tools": True,
+        "sync_tools": False,
     }
     assert "spendee_create_transaction" in data["enabled_tools"]
     assert "spendee_delete_transaction" not in data["enabled_tools"]
