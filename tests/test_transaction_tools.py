@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.conftest import call_tool, json_handler, make_bundle, route_handler
+from tests.conftest import call_tool, json_handler, make_bundle, route_handler, sequence_handler
 
 WRITE_ON = {"SPENDEE_ENABLE_WRITE_TOOLS": True}
 DELETE_ON = {"SPENDEE_ENABLE_WRITE_TOOLS": True, "SPENDEE_ENABLE_DELETE_TOOLS": True}
@@ -210,3 +210,75 @@ async def test_delete_requires_explicit_confirmation():
     assert accepted["data"] == {"id": "t_1", "wallet_id": "w_cash", "deleted": True}
     assert transport.call_count == 1
     assert transport.path_of() == "/v1.5/wallet-delete-transaction"
+
+
+# --- upstream ignores filters/order: they are enforced by this server ---------
+
+
+def _tx(i: int, day: str, category: str = "c_a") -> dict:
+    return {
+        "id": f"t_{i}",
+        "walletId": "w_cash",
+        "amount": -1,
+        "start_date": f"{day} 10:00:00",
+        "categoryId": category,
+    }
+
+
+async def test_date_filter_is_enforced_even_when_upstream_ignores_it():
+    """Verified live (2026-08-27): the API returns the full set regardless of
+    start_date/end_date. The service must filter locally."""
+    payload = {
+        "result": {
+            "transactions": [
+                _tx(1, "2026-02-22"),
+                _tx(2, "2026-08-21"),
+                _tx(3, "2026-07-30"),
+            ]
+        }
+    }
+    bundle, _ = make_bundle(json_handler(payload))
+    result = await call_tool(
+        bundle, "spendee_list_transactions", wallet_id="w_cash", from_date="2026-08-20"
+    )
+
+    assert [item["id"] for item in result["data"]] == ["t_2"]
+
+
+async def test_transactions_are_sorted_newest_first_and_sliced_locally():
+    """Upstream order is arbitrary; limit/offset must apply after sorting."""
+    payload = {
+        "result": {
+            "transactions": [
+                _tx(1, "2026-07-28"),
+                _tx(2, "2026-04-22"),
+                _tx(3, "2026-08-18"),
+            ]
+        }
+    }
+    bundle, _ = make_bundle(json_handler(payload))
+
+    first = await call_tool(bundle, "spendee_list_transactions", wallet_id="w_cash", limit=1)
+    assert [item["id"] for item in first["data"]] == ["t_3"]
+
+    second = await call_tool(
+        bundle, "spendee_list_transactions", wallet_id="w_cash", limit=1, offset=1
+    )
+    assert [item["id"] for item in second["data"]] == ["t_1"]
+
+
+async def test_list_pages_through_upstream_until_a_short_page():
+    """A full upstream page means more rows exist: the service must keep going,
+    or a date filter would silently miss records beyond the first page."""
+    full_page = {"result": {"transactions": [_tx(i, "2026-06-01") for i in range(500)]}}
+    last_page = {"result": {"transactions": [_tx(900, "2026-08-25")]}}
+    bundle, transport = make_bundle(sequence_handler([(200, full_page), (200, last_page)]))
+
+    result = await call_tool(
+        bundle, "spendee_list_transactions", wallet_id="w_cash", from_date="2026-08-01"
+    )
+
+    assert transport.call_count == 2
+    assert transport.body_of(0)["offset"] == 0
+    assert transport.body_of(1)["offset"] == 500
+    assert [item["id"] for item in result["data"]] == ["t_900"]

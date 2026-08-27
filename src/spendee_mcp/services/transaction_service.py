@@ -21,6 +21,11 @@ from ..utils.normalize import as_list, as_mapping, pick, to_bool, to_decimal, to
 
 logger = get_logger(__name__)
 
+#: Page size used against the upstream when the whole set must be fetched.
+_UPSTREAM_PAGE_SIZE = 500
+#: Safety cap on how many records one tool call will pull before filtering.
+_FETCH_CAP = 2000
+
 
 def _infer_type(raw: Mapping[str, Any], amount: Decimal | None) -> str | None:
     """Prefer an explicit upstream marker, fall back to the sign of the amount."""
@@ -93,15 +98,14 @@ class TransactionService:
         self.client = client
 
     async def list_transactions(self, query: TransactionListQuery) -> list[Transaction]:
-        payload = await self.client.list_transactions(
-            wallet_id=query.wallet_id,
-            from_date=query.from_date,
-            to_date=query.to_date,
-            category_id=query.category_id,
-            limit=query.limit,
-            offset=query.offset,
-        )
-        records = as_list(payload, "transactions", context="transaction_list")
+        # Verified live (2026-08-27): the upstream ignores `start_date`,
+        # `end_date` AND `category_id` outright, and returns records in no
+        # useful order — only `limit`/`offset` have any effect. Every filter,
+        # the ordering and the pagination therefore happen HERE, over the whole
+        # set, because slicing an arbitrarily-ordered page upstream and then
+        # filtering it would silently drop matching records. The filter fields
+        # are still sent, so nothing breaks if a future deployment honours them.
+        records = await self._fetch_all_records(query)
 
         transactions: list[Transaction] = []
         skipped = 0
@@ -123,17 +127,53 @@ class TransactionService:
                 details={"records": len(records), "wallet_id": query.wallet_id},
             )
 
-        # Server-side category filtering is unverified upstream; enforce it here
-        # so the tool contract holds even if the API ignores the parameter.
         if query.category_id:
             transactions = [t for t in transactions if t.category_id == query.category_id]
 
-        # The API returns transactions in no useful order (verified 2026-07-30),
-        # so "the latest N" would otherwise be an arbitrary N. Sort newest-first
-        # here; records with no usable date sink to the end rather than being
-        # dropped, since a dateless record is still real data.
+        if query.from_date or query.to_date:
+            dateless = sum(1 for t in transactions if t.date is None)
+            if dateless:
+                # A record whose date cannot be read cannot be proven to match
+                # the requested range; excluding it is the lesser surprise.
+                logger.warning("transactions_dateless_excluded", count=dateless)
+            transactions = [
+                t
+                for t in transactions
+                if t.date is not None
+                and (query.from_date is None or t.date.date() >= query.from_date)
+                and (query.to_date is None or t.date.date() <= query.to_date)
+            ]
+
+        # Sort newest-first; records with no usable date sink to the end rather
+        # than being dropped, since a dateless record is still real data.
         transactions.sort(key=lambda t: (t.date is not None, t.date), reverse=True)
-        return transactions
+        return transactions[query.offset : query.offset + query.limit]
+
+    async def _fetch_all_records(self, query: TransactionListQuery) -> list[Any]:
+        """Page through the wallet's transactions up to :data:`_FETCH_CAP`."""
+        records: list[Any] = []
+        offset = 0
+        while len(records) < _FETCH_CAP:
+            payload = await self.client.list_transactions(
+                wallet_id=query.wallet_id,
+                from_date=query.from_date,
+                to_date=query.to_date,
+                category_id=query.category_id,
+                limit=_UPSTREAM_PAGE_SIZE,
+                offset=offset,
+            )
+            page = as_list(payload, "transactions", context="transaction_list")
+            records.extend(page)
+            if len(page) < _UPSTREAM_PAGE_SIZE:
+                return records
+            offset += _UPSTREAM_PAGE_SIZE
+        logger.warning(
+            "transactions_fetch_capped",
+            cap=_FETCH_CAP,
+            wallet_id=query.wallet_id,
+            hint="older records beyond the cap are not considered by filters",
+        )
+        return records
 
     async def get_transaction(
         self, transaction_id: str, wallet_id: str | None = None
