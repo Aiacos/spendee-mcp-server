@@ -226,6 +226,33 @@ class SharedSecretOAuthProvider(InMemoryOAuthProvider):
         await super().revoke_token(token)
         self._persist()
 
+    async def load_access_token(self, token: str) -> AccessToken | None:  # type: ignore[override]
+        """Expire an access token *without* taking its refresh token with it.
+
+        The parent treats an expired access token as "revoke the pair", so the
+        first request a client makes with a token that has just passed its
+        one-hour lifetime silently destroys the refresh token too — and the
+        refresh the client attempts next fails with ``invalid_grant``, which
+        Claude.ai reports as "disconnected, log in again". Clients normally
+        refresh *before* expiry, so this only bites the first time one is late,
+        which is exactly how the connector lost its session on 2026-09-12.
+        RFC 6749 §6 keeps a refresh token valid until it is used or revoked; an
+        access token expiring is neither.
+        """
+        token_obj = self.access_tokens.get(token)
+        if token_obj is None:
+            return None
+        if token_obj.expires_at is not None and token_obj.expires_at < time.time():
+            self.access_tokens.pop(token, None)
+            refresh = self._access_to_refresh_map.pop(token, None)
+            if refresh is not None:
+                # The refresh token stays; it just no longer points at a live
+                # access token. exchange_refresh_token() tolerates that.
+                self._refresh_to_access_map.pop(refresh, None)
+            self._persist()
+            return None
+        return token_obj
+
     def _prune_pending(self) -> None:
         now = time.time()
         expired = [key for key, entry in self._pending.items() if entry.expires_at < now]

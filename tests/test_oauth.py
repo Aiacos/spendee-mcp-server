@@ -404,3 +404,102 @@ async def test_an_unregistered_client_is_rejected_at_authorize():
             },
         )
         assert r.status_code >= 400
+
+
+async def _login_and_exchange(client: httpx.AsyncClient, client_id: str) -> dict:
+    verifier, challenge = pkce_pair()
+    r = await client.get(
+        "/authorize",
+        params={
+            "client_id": client_id,
+            "redirect_uri": REDIRECT_URI,
+            "response_type": "code",
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "state": "xyz",
+        },
+    )
+    pending = r.headers["location"].split("pending=")[1]
+    r = await client.post("/login", data={"pending": pending, "password": PASSWORD})
+    code = httpx.URL(r.headers["location"]).params["code"]
+    r = await client.post(
+        "/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": REDIRECT_URI,
+            "client_id": client_id,
+            "code_verifier": verifier,
+        },
+    )
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _mcp_initialize(client: httpx.AsyncClient, access_token: str):
+    return client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "x", "version": "1"},
+            },
+        },
+        headers={
+            "Accept": "application/json, text/event-stream",
+            "Authorization": f"Bearer {access_token}",
+        },
+    )
+
+
+async def test_a_late_request_with_an_expired_access_token_does_not_kill_the_refresh_token(
+    monkeypatch,
+):
+    """Regression: the 2026-09-12 logout.
+
+    Claude.ai normally refreshes before the hour is up. The one time it sent a
+    request with an access token that had *just* expired, the parent provider
+    revoked the paired refresh token as a side effect, so the refresh that
+    followed failed and the connector demanded a fresh login. An expired access
+    token must cost exactly one 401 and nothing else.
+    """
+    settings = oauth_settings()
+    async with app_client(settings) as client:
+        client_id = await register_client(client)
+        tokens = await _login_and_exchange(client, client_id)
+        access_token, refresh_token = tokens["access_token"], tokens["refresh_token"]
+
+        # Fast-forward past the access token's lifetime, then act like a client
+        # that did not notice yet.
+        import time as _time
+
+        real_time = _time.time
+        monkeypatch.setattr(
+            "fastmcp.server.auth.providers.in_memory.time.time",
+            lambda: real_time() + 2 * 60 * 60,
+        )
+        monkeypatch.setattr(
+            "spendee_mcp.auth.oauth.time.time", lambda: real_time() + 2 * 60 * 60
+        )
+        r = await _mcp_initialize(client, access_token)
+        assert r.status_code == 401
+
+        # The refresh must still work — that is the whole point.
+        r = await client.post(
+            "/token",
+            data={
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": client_id,
+            },
+        )
+        assert r.status_code == 200, r.text
+        renewed = r.json()
+        assert renewed["refresh_token"] != refresh_token  # rotation still happens
+
+        r = await _mcp_initialize(client, renewed["access_token"])
+        assert r.status_code == 200

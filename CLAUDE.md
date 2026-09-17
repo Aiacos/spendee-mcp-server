@@ -50,10 +50,10 @@ mid-session, the auth header is resolved **per request** via `BaseAsyncHTTPClien
 accounts capture a refresh token (`SPENDEE_REFRESH_TOKEN`, via `scripts/capture_token.py`) which
 regenerates ID tokens indefinitely. `auth_mode` == firebase covers both.
 
-### Never re-authenticating: three separate mechanisms
+### Never re-authenticating: four separate mechanisms
 
 `SPENDEE_STATE_DIR` (unset = in-memory, the old behaviour) turns on `utils/state.py::StateStore`,
-a `0600` JSON file written atomically. It backs two of these; the third needs no disk:
+a `0600` JSON file written atomically. It backs two of these; the others need no disk:
 
 1. Google **rotates** the refresh token, and the rotated value exists only in the process.
    `FirebaseAuthenticator` persists it (`firebase_session.json`) and, on the next stale token, tries
@@ -69,6 +69,12 @@ a `0600` JSON file written atomically. It backs two of these; the third needs no
    to `oauth_state.json` after every mutation and restores them in `__init__` — dropping entries that
    fail model validation or have expired, because "log in again" must always beat "will not start".
    Authorization codes are *not* persisted: five-minute lifetime, only meaningful mid-flow.
+4. `InMemoryOAuthProvider.load_access_token` revokes the **paired refresh token** when it sees an
+   expired access token. Claude.ai refreshes proactively, so this never fired — until 2026-09-12,
+   when one request arrived 8 s after the hour: refresh token gone, `/token` → `invalid_grant`,
+   connector "disconnected". `SharedSecretOAuthProvider.load_access_token` overrides it to drop
+   only the access token (RFC 6749 §6: a refresh token dies when used or revoked, not when its
+   access token expires). Regression test in `tests/test_oauth.py`.
 
 In Docker the state dir must be a mounted volume (the container filesystem is read-only) and a
 **named** one, so it inherits `/state`'s `appuser` ownership from the image; a bind mount arrives
