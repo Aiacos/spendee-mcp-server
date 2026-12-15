@@ -99,7 +99,7 @@ class Settings(BaseSettings):
     retry_backoff_seconds: float = Field(
         default=0.5, ge=0.0, le=30.0, alias="SPENDEE_RETRY_BACKOFF_SECONDS"
     )
-    user_agent: str = Field(default="spendee-mcp-server/0.1.0", alias="SPENDEE_USER_AGENT")
+    user_agent: str = Field(default="spendee-mcp-server/0.2.0", alias="SPENDEE_USER_AGENT")
 
     # --- Capability flags (safe-by-default) ---------------------------------
     enable_write_tools: bool = Field(default=False, alias="SPENDEE_ENABLE_WRITE_TOOLS")

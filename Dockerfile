@@ -7,7 +7,7 @@ LABEL org.opencontainers.image.title="Spendee MCP" \
       org.opencontainers.image.description="Unofficial MCP server for Spendee: wallets, categories, transactions and budgets." \
       org.opencontainers.image.source="https://github.com/Aiacos/spendee-mcp-server" \
       org.opencontainers.image.licenses="MIT" \
-      org.opencontainers.image.version="0.1.0" \
+      org.opencontainers.image.version="0.2.0" \
       org.opencontainers.image.base.name="docker.io/library/python:3.11-slim"
 
 ENV PYTHONUNBUFFERED=1 \
